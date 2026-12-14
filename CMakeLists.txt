@@ -684,6 +684,7 @@ if(SPIKEOUT_BUILD_TESTS)
         tests/test_snapshots.cpp
         tests/test_state_load.cpp
         tests/test_delay.cpp
+        tests/test_rollback_end.cpp
         tests/test_install.cpp
         tests/test_reports.cpp)
     target_link_libraries(spikeout_tests PRIVATE analysis m3runtime m3net m3install spikeout_warnings)

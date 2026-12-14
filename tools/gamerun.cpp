@@ -892,6 +892,7 @@ std::atomic<uint64_t> g_parted_after{0}; // (--net-leave-at: this player gone af
 std::atomic<bool> g_catching_up{false}; // (--net-catch-up: joined in progress, not yet with the others)
 std::atomic<int> g_catch_percent{0};    // (and how far caught up, percent)
 std::atomic<bool> g_watching{false};    // (and too slow to meet the room yet: watching it, the seat kept (docs/slow-players.md, step 4))
+tools::RollbackEnd g_rollback_end; // (and ending, before watching again: every guess settled first)
 std::atomic<uint64_t> g_rollback_from{0}; // (--net-rollback: snapshots and guesses from this frame on: a joiner's, once caught up, as the window)
 // (--input-delay N, or auto: tools::DelayTuner once a second in network play, as the window's Auto; read each frame)
 std::atomic<uint64_t> g_input_delay{0};
@@ -1215,7 +1216,7 @@ void net_set_up_one_board(std::vector<std::unique_ptr<Machine>>& machines, const
     u.spectating = o.net_spectate;
     u.rollback = g_net_rb.get();
     u.guess_ahead = o.net_rollback;
-    u.rollback_from = &g_rollback_from;
+    u.rollback_from = &g_rollback_from, u.rollback_end = &g_rollback_end;
     u.inputs = machines[0]->inputs;
     if (!o.no_frame_hashes) // (tests: a board run on from its backup, its RAM each frame, compared with the board's own)
         u.replay_frame = [](std::size_t seat, uint64_t frame, m3::Bus& bus) {
@@ -2877,7 +2878,7 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
         if (o.netplay && m.index == o.local_seat && !m.aside_frame) {
             static tools::net_frame::SlowPlay slow_play;
             auto& session = o.netplay->session();
-            const bool playing = !o.net_spectate && !g_catching_up && session.seated() && !session.stepped_aside() &&
+            const bool playing = !o.net_spectate && !g_catching_up && !g_rollback_end.ending() && session.seated() && !session.stepped_aside() &&
                                  !tools::net_frame::behind_own_seat(*o.netplay, frame);
             const bool alone_now = g_one_board_frame != ~0ull;
             const bool board_left = g_auto_board && !alone_now && !g_one_board_wanted && g_auto_board->may_switch();
@@ -2907,8 +2908,9 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
             if (parting && !aside_now) m.leave_next = true;
             if (aside_now) { // (watching from the next frame: a joiner of our own seat, the catch-up's rules asking for it again)
                 m.aside_frame = 0;
-                g_catching_up = true, g_watching = true, m.took_seat = false;
-                g_rollback_from = ~0ull; // (rollback: no guesses or snapshots until caught up again, as a joiner's: g22je -Players 4, 2026-12-03)
+                // (rollback: no guesses or snapshots until caught up again, as a joiner's: g22je -Players 4, 2026-12-03;
+                // off, and the watching begun, once the guesses made are settled: below)
+                g_rollback_end.begin(frame);
                 std::printf("net: stepped aside at frame %llu: watching, the seat kept%s\n", static_cast<unsigned long long>(frame),
                             net_time_said().c_str());
             }
@@ -2973,7 +2975,11 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
         // --net-catch-up as the window: unpaced until within 4 frames of the
         // furthest of the others' inputs (or not gaining after 5 s), then the
         // cabinet taken (the host's game not held up by the join).
-        if (o.netplay && m.index == o.local_seat && !m.took_seat) {
+        // (stepped aside, or our cabinet not taken after all: rollback off once every guess made is settled, then watching:
+        // tools::RollbackEnd, as the window)
+        if (o.netplay && m.index == o.local_seat && tools::net_frame::rollback_ended(g_rollback_end, g_net_rb.get(), frame, "net"))
+            g_catching_up = true, g_watching = true, m.took_seat = false, g_rollback_from = ~0ull;
+        if (o.netplay && m.index == o.local_seat && !m.took_seat && !g_rollback_end.ending()) {
             bool take = true;
             uint64_t take_at = 0, take_frame = 0; // (still catching up: the frame we'll meet the others at; ours, our speed)
             double take_rate = 0;
@@ -3006,12 +3012,11 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
                 m.asked_frame = frame, m.asked_at = std::chrono::steady_clock::now();
                 o.netplay->session().take_seat(take_at, take_frame, take_rate);
             }
-        } else if (o.netplay && m.index == o.local_seat && !o.net_spectate) {
+        } else if (o.netplay && m.index == o.local_seat && !o.net_spectate && !g_rollback_end.ending()) {
             // (our cabinet's frame still ahead: reached before the room gets there, else moved or not taken after all,
             // as the window: tools::net_frame::SeatPromise; cancelled, watching again as a step aside's)
             static tools::net_frame::SeatPromise promise;
-            if (promise.frame_end(*o.netplay, m.index, frame, "net"))
-                g_catching_up = true, g_watching = true, m.took_seat = false, g_rollback_from = ~0ull; // (as a step aside's)
+            if (promise.frame_end(*o.netplay, m.index, frame, "net")) g_rollback_end.begin(frame); // (as a step aside's)
         }
         if (o.netplay && m.index == o.local_seat && m.took_seat && g_rollback_from == ~0ull &&
             !tools::net_frame::behind_own_seat(*o.netplay, frame))
@@ -3333,7 +3338,7 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
             // (the window's read, tools/net_frame.hpp; --rollback-force: none guessed; --rollback-sim: past its latency)
             // (one board here: a cabinet handed over to the module, which reads its frames around this one's)
             tools::net_frame::Read read;
-            read.guess = g_net_rb && (o.netplay || o.rb_sim_latency || g_arrivals) && frame >= g_rollback_from && g_one_board.may_guess(frame);
+            read.guess = g_net_rb && (o.netplay || o.rb_sim_latency || g_arrivals) && frame >= g_rollback_from && g_rollback_end.may_guess(frame) && g_one_board.may_guess(frame);
             read.ahead = o.rb_sim_latency ? std::max<uint64_t>(12, o.rb_sim_latency + 4) : g_arrivals ? 12 : o.net_rollback; // (--net-arrivals: rollback's window, as network play's)
             read.quiet_ahead = tools::rollback::quiet_ahead(o.net_rollback_depth);
             read.keep = o.rb_frames ? o.rb_depth + 1 : g_arrivals ? 64 : o.rb_force_every || o.rb_sim_latency ? o.rb_force_depth + o.rb_sim_latency + 64 : g_net_rb ? std::max(o.net_rollback, o.net_rollback_depth) + 2 : o.one_board >= 0 ? 64 : 0;
@@ -6050,6 +6055,8 @@ int main(int argc_given, char** argv_given) {
     linked.loaded = std::move(linked.boards);
     linked.boards.assign(o.boards, {});
     netplay->session().feed_inputs(*resync->state_frame, [&inputs] { inputs.reset(); }); // (cleared under the session's lock)
+    if (g_rollback_end.ending()) // (put back while rollback was ending: watching from the state, nothing of ours to settle)
+        g_rollback_end.clear(), g_catching_up = true, g_watching = true, g_rollback_from = ~0ull;
     turns_ptr = make_turns();
     g_one_board.set_turns(turns_ptr.get());
     std::printf("net: running on from the host's frame %llu again\n", static_cast<unsigned long long>(*resync->state_frame));
