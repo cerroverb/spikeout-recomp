@@ -137,6 +137,8 @@
 // table as before 2026-11-16: CommBoardOptions::slave_table_late), --net-count-match
 // off (the table by the cabinets' counts off, preview 7's slave table instead: CommBoardOptions::count_matched);
 // --net-cut-through on (the link chip relaying as it receives, as the firmware programs it: CommBoardOptions::cut_through);
+// --slot-reset off (linked cabinets' empty enemy slots left as each has them, as before 2026-12-12 and on the arcade's:
+// m3::games::reset_empty_enemies; --net-replay sets it as its recording was played);
 // --net-old-link puts the link back as it was before the ring model
 // (linked games at 2/(N+1) speed). --net-host-trace FRAME:N adds the main
 // board's accesses to the network board, by time, to the report.
@@ -4644,6 +4646,7 @@ int main(int argc_given, char** argv_given) {
                 return 1;
             }
             o.net_replay = &net_replay;
+            m3::games::set_enemy_slot_reset(net_replay.slot_reset); // (as the game was played; --slot-reset after it: otherwise)
             net_replay_state = path.substr(0, path.rfind('.')) + ".state";
         }
         else if (arg == "--inputs" && i + 1 < argc) { // FILE (spikebot --record-inputs; with --load-state, the state it began from)
@@ -4808,6 +4811,7 @@ int main(int argc_given, char** argv_given) {
         else if (arg == "--no-frame-hashes") o.no_frame_hashes = true;
         else if (arg == "--no-idle-skip") m3::games::set_idle_skip(false), m3::CommBoard::set_wait_skip(false); // (the vblank wait and the network board's waits spun, as before)
         else if (arg == "--no-net-idle-skip") m3::CommBoard::set_wait_skip(false); // (the network board's only)
+        else if (arg == "--slot-reset" && i + 1 < argc) m3::games::set_enemy_slot_reset(std::string(argv[++i]) != "off"); // on/off (m3::games::reset_empty_enemies)
         else if (arg == "--frame-hashes") o.frame_hashes = true;
         else if (arg == "--frames" && i + 1 < argc) o.max_frames = std::strtoull(argv[++i], nullptr, 0);
         else if (arg == "--seats" && i + 1 < argc)

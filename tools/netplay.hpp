@@ -8,6 +8,7 @@
 #include "board_backup.hpp"
 #include "input_table.hpp"
 #include "node_check.hpp"
+#include "games/spikeofe_hooks.hpp"
 #include "net/lobby.hpp"
 #include "net/session.hpp"
 #include "recomp/frame_timing.hpp"
@@ -50,6 +51,7 @@ inline uint64_t build_id(const m3::RomSet& roms, std::size_t functions, const m3
         mix(bits);
     };
     mix(net::kProtocol), mix(functions);
+    if (!m3::games::enemy_slot_reset()) mix(0x5107u); // (tests: off, every machine's)
     mix(link != nullptr);
     if (link) {
         mix(link->comm_ram_xor), mix(link->host_sees_other_bank), mix(link->cpu_hz), mix(link->irq5_hz);

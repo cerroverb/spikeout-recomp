@@ -1011,6 +1011,29 @@ What the firmware's handlers settle (`hardware-notes.md` has the detail):
   that timing. Two others changed nothing (the area state at power-on as
   it came; the table kept from the main board's copy of the parts to the
   frame's end): 4 of 8 either way.
+- **Enemies' empty slots (2026-12-12; `m3::games::reset_empty_enemies`, on
+  by default in linked games; `gamerun --slot-reset off` or
+  `SPIKEOUT_NO_SLOT_RESET=1` for the arcade's behaviour).** A change to the
+  game, not the hardware: a fault of the game's own that real linked
+  cabinets should have too (its code, read; not seen on real ones). An
+  enemy that dies leaves its object (0x1B0000 + 0x4000 * n) as it was but
+  for its first word (0x52150), and a cabinet joining a game is sent the
+  living ones only: its empty slots keep what its own game left there. A
+  player's move with no enemy in reach takes the first slot as its target
+  (0x539E4), and some moves look at the target's state (+0x44): the
+  cabinets choose different moves and the game stops with "Communication
+  error". Issue 53's four-cabinet game, replayed: the error at frame
+  139,830 on every board as reported; that one byte made equal, none.
+  Now, where linked cabinets come level (an area's start 0x59C7C, a
+  joining cabinet's 0x59D78, the others' side of a join within an area
+  0x72684), every empty slot is made the same: cleared as a new enemy's
+  set-up clears it (0x1E3D8), its number (+0x04), its number among the
+  characters (+0x72) and its pointer to its own places (+0x1700) kept, as
+  the game still reads those of an empty one, its places far away, and
+  +0x3F22/+0x3F24 cleared, which a set-up leaves to a new enemy. A single
+  cabinet's game is the same, byte for byte. One board's side runs do it
+  too (some of these are each cabinet's own: `kCharacterOwn`). Recordings
+  made before it replay without it (`net_record.hpp`, version 3).
 - **The link as the hardware does it (2026-11-25;
   `CommBoardOptions::cut_through`, on by default; `gamerun
   --net-cut-through off` for the count-matched link above).** The
