@@ -168,6 +168,8 @@ inline BackupSent backup_now(NetPlay& net, backup::Maker& backups, std::set<uint
         if (ring) ring->abandon_cut(index); // (one board's state alone: no cut under way)
     }
     sent.taken = true;
+    if (static const bool sizes = std::getenv("BACKUP_SIZES") != nullptr; sizes)
+        std::printf("backup of frame %llu%s:%s\n", static_cast<unsigned long long>(at), must.empty() ? "" : " (asked for)", backups.sizes().c_str());
     std::vector<uint8_t> to_changes, to_whole;
     std::vector<uint8_t> to = net.session().backup_watchers(); // (spectators on one board too)
     // (an open seat: none, and no base kept for it. Counted as sent one, a player who took it and caught up between two
@@ -486,21 +488,34 @@ struct JoinBases {
         const bool first = net.join_bases_unset(), unfinished = net.own_base == NetPlay::OwnBase::waiting;
         if (from && (first || unfinished) && net.join_bases_for(from)) {
             const auto seats = net.session().seats();
-            for (std::size_t s = 0; s < boards && s < seats.size(); ++s)
+            for (std::size_t s = 0; !net.own_base_only && s < boards && s < seats.size(); ++s)
                 if (s != local && seats[s].state == ::net::Session::SeatView::State::playing) keeper.expect_base(s, from);
             net.own_base = frame < from ? NetPlay::OwnBase::waiting : NetPlay::OwnBase::whole;
             if (frame >= from)
                 std::printf("net: our seat's frame %llu heard of at frame %llu: our first backup whole, as before\n",
                             static_cast<unsigned long long>(from), static_cast<unsigned long long>(frame));
+        } else if (from && net.join_bases_for(from) && frame < from) {
+            // (back from stepping aside, our seat's new frame ahead: every other machine makes its copy of our board there,
+            // as at a join, so our next backup is that frame's, sent to none. Only our own: our copies of the others go on.
+            // Our backups start over once a state has been loaded (too far behind to run there), so the first one went whole
+            // to every player: 5-6 MB each, none of it needed; on a 1 MB/s line the board asked for 14 s later still waited
+            // behind it, the room standing 6-9 s, net-cases g37o -Players 4, 2026-12-14)
+            static const bool old = std::getenv("ASIDE_WHOLE_OLD") != nullptr; // (tests: whole, as before)
+            if (!old) net.own_base_only = true, net.own_base = NetPlay::OwnBase::waiting;
         }
         // (our first backup at S, as the others' copies of our board: taken at the end of S if S is final when run, else
         // read out of rollback once it is (S a multiple of kEvery: kept). Not waited for: waiting there for every input
         // of S held the joiner's first frames of play ~220 ms, 2026-11-24's internet tests)
-        const auto own_taken = [&net, &bases, boards, local]() {
+        const auto own_taken = [&net, &backups, &bases, boards, local]() {
             const auto seats = net.session().seats();
+            // (a machine sent backups before that makes no copy now (a spectator): the changes it hasn't had next, or the whole)
+            for (auto s = bases.begin(); s != bases.end();)
+                if (*s < boards && *s < seats.size() && seats[*s].state == ::net::Session::SeatView::State::playing) ++s;
+                else if (backups.changes_possible()) backups.hold(*s), ++s;
+                else s = bases.erase(s);
             for (uint8_t s = 0; s < boards && s < seats.size(); ++s)
                 if (s != local && seats[s].state == ::net::Session::SeatView::State::playing) bases.insert(s);
-            net.own_base = NetPlay::OwnBase::taken;
+            net.own_base = NetPlay::OwnBase::taken, net.own_base_only = false;
         };
         if (frame % kEvery == 0) // (our counts, as each other board's: for a copy read out of rollback)
             c.request_snapshot([&net, local, frame, ring](uint32_t) {

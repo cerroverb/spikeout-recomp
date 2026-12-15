@@ -130,6 +130,9 @@ $cases = [ordered]@{
     # room's frame then, was "caught up" and asked for its seat at once, still slow (the ask even dropped for good).
     # norb: no rollback. A far player (75 ms each way) instead didn't stand the room long enough to show it)
     'g37' = @{ norb = $true; m = @((M 'host' 0), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_PLAY_MS = '3000:25:6000'; SPIKEOUT_TEST_LINK = '1000' } -Aside), (M 'p3' 20)) }
+    # (the same player back from stepping aside at frame 7104 each time, its board asked for at the game's ~7,715: it sent
+    # every player its whole board on its return, 5 MB each, the one asked for behind them, the room standing 6-9 s, 2026-12-14)
+    'g42o' = @{ norb = $true; m = @((M 'host' 0 -Env @{ SPIKEOUT_TEST_SEAT_FRAME = '2:7104:3000' }), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_PLAY_MS = '3000:25:5200'; SPIKEOUT_TEST_LINK = '1000' } -Aside), (M 'p3' 20)) }
     # (a slowed player watching so long it falls over 10 s behind (CatchUp::kFreshBehind): every board's state asked for
     # again, run on from it, then its seat taken back. With rollback, every board and one board: g37 had it on every board
     # only (no rollback; its one board never fell that far); one board went out of step after such a state, every check
