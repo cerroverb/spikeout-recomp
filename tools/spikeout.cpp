@@ -5867,7 +5867,8 @@ int main(int argc, char** argv) {
 #else
     const char* const kUnannounced = "Others can't see this room: check your network";
 #endif
-    auto lobby_page = [&] {
+    std::function<ui::MenuPage()> lobby_page; // (made again from its own rows: a player removed)
+    lobby_page = [&]() -> ui::MenuPage {
         ui::MenuPage p{"Network game", "", {}};
         p.items.push_back({"Status", "", [&] {
                                if (!netgame) return std::string("Left");
@@ -5901,7 +5902,11 @@ int main(int argc, char** argv) {
                                    return netgame->code.empty() ? std::string("...") : netgame->code;
                                },
                                {}, {}, true});
-        for (std::size_t s = 0; s < net::kMaxSeats; ++s)
+        // (the host, before the start: another player's seat can be chosen, to remove them from the room; the page made
+        // again as players come and go: tools/spikeout.cpp's "Network game" refresh)
+        const bool removing = netgame && netgame->host && !netgame->running;
+        const auto seat_views = netgame ? netgame->session().seats() : std::array<net::Session::SeatView, net::kMaxSeats>{};
+        for (std::size_t s = 0; s < net::kMaxSeats; ++s) {
             p.items.push_back({"Seat " + std::to_string(s + 1), "Seat 1 is the host's cabinet, the link's master.",
                                [&, s] {
                                    if (!netgame) return std::string();
@@ -5910,6 +5915,30 @@ int main(int argc, char** argv) {
                                    return players[s].empty() ? std::string("(free)") : players[s];
                                },
                                {}, {}, true});
+            const auto& seat = seat_views[s];
+            using State = net::Session::SeatView::State;
+            if (!removing || seat.state != State::playing || !seat.player) continue;
+            ui::MenuItem& it = p.items.back();
+            it.info = false;
+            it.help = "Enter / A or a click: remove " + seat.name + " from the room.";
+            it.activate = [&, s, name = seat.name, player = seat.player] {
+                ui::MenuPage confirm{"Remove player?",
+                                     "Seat " + std::to_string(s + 1) + ", " + name +
+                                         ", leaves the room and is told why; the seat is free for another player.",
+                                     {}};
+                confirm.items.push_back({"Cancel", "Keep " + name + " in the room.", {}, {}, [&] { menu.pop(); }});
+                confirm.items.push_back({"Remove " + name, "Out of the room now.", {}, {}, [&, s, name, player] {
+                                             const bool done = netgame && netgame->host && !netgame->running &&
+                                                               netgame->session().remove(static_cast<uint8_t>(s), player);
+                                             menu.pop();
+                                             std::string who = name;
+                                             for (char& c : who) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                                             shared.say(done ? who + " REMOVED FROM THE ROOM" : who + " ISN'T IN THE ROOM NOW", 4);
+                                             if (netgame && menu.top_name() == "Network game") menu.replace(lobby_page());
+                                         }});
+                menu.push(std::move(confirm));
+            };
+        }
         const bool started = netgame && netgame->running;
         if (netgame && netgame->host && !started) // (once it has started, nothing to start)
             p.items.push_back({"Start game",
@@ -5999,7 +6028,7 @@ int main(int argc, char** argv) {
                         int difficulty = 0) {
             const std::string level = difficulty >= 1 && difficulty <= 5 ? std::string(", ") + tools::ArcadeSettings::kDifficultyNames[difficulty - 1] : "";
             return name + "  (" + std::to_string(taken) + "/" + std::to_string(seats) + ", " + where + level +
-                   (playing ? ", " + playing_text(stage, area) + ")" : ")");
+                   (playing ? ", " + playing_text(stage, area) + ")" : ", waiting to start)"); // (not started: the owner, 2026-12-15)
         };
         for (const net::GameInfo& g : nearby_games) {
             const std::string text = label(g.name, g.taken, g.seats, "nearby", g.started, g.stage, g.area, g.difficulty);
@@ -6324,6 +6353,25 @@ int main(int argc, char** argv) {
                     menu.replace(direct_room_page());
                 };
             }
+            if (host && !me && seat.present && !v.started) { // (the host, before the start: this player out of the room)
+                it.help = "Enter / A or a click: remove " + seat.name + " from the room. " + it.help;
+                it.activate = [&, s, name = seat.name, joined = seat.joined] {
+                    ui::MenuPage confirm{"Remove player?",
+                                         std::to_string(s + 1) + "P " + name +
+                                             " leaves the room and is told why; the seat is free for another player.",
+                                         {}};
+                    confirm.items.push_back({"Cancel", "Keep " + name + " in the room.", {}, {}, [&] { menu.pop(); }});
+                    confirm.items.push_back({"Remove " + name, "Out of the room now.", {}, {}, [&, s, name, joined] {
+                                                 const bool done = direct_room && direct_room->remove(s, joined);
+                                                 menu.pop();
+                                                 std::string who = name;
+                                                 for (char& c : who) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                                                 shared.say(done ? who + " REMOVED FROM THE ROOM" : who + " ISN'T IN THE ROOM NOW", 4);
+                                                 if (direct_room && menu.top_name() == "Arcade link room") menu.replace(direct_room_page());
+                                             }});
+                    menu.push(std::move(confirm));
+                };
+            }
             p.items.push_back(std::move(it));
             seat_of_item.push_back(s);
         }
@@ -6458,8 +6506,8 @@ int main(int argc, char** argv) {
             const int seats = static_cast<int>(g["seats"].as_number()), taken = static_cast<int>(g["taken"].as_number());
             const bool started = g["started"].as_bool();
             ui::MenuItem item{g["name"].as_string() + "'s room  " + std::to_string(taken) + "/" + std::to_string(seats) +
-                                  (started ? "  PLAYING" : ""),
-                              started ? "This room's game has started." : "Join this room on the internet.", {}, {},
+                                  (started ? "  PLAYING" : "  WAITING"),
+                              started ? "This room's game has started." : "Join this room on the internet: its game hasn't started yet.", {}, {},
                               [&, code, started, taken, seats] {
                                   if (!started && taken < seats) direct_internet(code);
                               }};
@@ -6469,8 +6517,8 @@ int main(int argc, char** argv) {
         }
         for (const net::DirectRoomInfo& r : rooms) {
             const std::string label = r.name + "'s room  " + std::to_string(r.taken) + "/" + std::to_string(r.seats) +
-                                      (r.started ? "  PLAYING" : "");
-            p.items.push_back({label, r.started ? "This room's game has started." : "Join this room.", {}, {}, [&, r] {
+                                      (r.started ? "  PLAYING" : "  WAITING");
+            p.items.push_back({label, r.started ? "This room's game has started." : "Join this room: its game hasn't started yet.", {}, {}, [&, r] {
                                    if (r.started || r.taken >= r.seats) return;
                                    direct_room = std::make_unique<net::DirectRoom>(direct_build, [](const std::string& s) {
                                        std::printf("spikeout: %s\n", s.c_str());
@@ -6808,7 +6856,7 @@ int main(int argc, char** argv) {
                 step = 2;
                 std::printf("spikeout: test room %s\n", netgame->code.empty() ? "(LAN)" : netgame->code.c_str());
                 std::fflush(stdout);
-                net_start();
+                if (!std::getenv("SPIKEOUT_TEST_HOST_HOLD")) net_start(); // (HOLD=1: the room waits, not started)
             } else if (static const char* leave_at = std::getenv("SPIKEOUT_TEST_LEAVE_AT"); // (and SPIKEOUT_TEST_LEAVE_AT=FRAME:
                        step == 2 && leave_at && netgame && netgame->running &&          // the room left at that frame)
                        shown_number[shared.local] >= std::strtoull(leave_at, nullptr, 0)) {
@@ -6817,6 +6865,32 @@ int main(int argc, char** argv) {
                             static_cast<unsigned long long>(shown_number[shared.local]));
                 std::fflush(stdout);
                 net_leave();
+            }
+        }
+        // Tests: SPIKEOUT_TEST_REMOVE=SECONDS: a host (Network play or arcade link) before the start removes seat 2's player
+        // SECONDS after one is there, through the room's own pages: the seat's row, then the confirm page's Remove.
+        if (static const char* test_remove = std::getenv("SPIKEOUT_TEST_REMOVE"); test_remove && *test_remove && menu_ready) {
+            static int step = 0;
+            const auto now = std::chrono::steady_clock::now();
+            static auto due = now;
+            const bool net_room = netgame && netgame->host && !netgame->running;
+            const bool arcade_room = direct_room && direct_room->view().my_seat == 0 && !direct_room->view().started;
+            const bool seated = net_room ? netgame->session().seats()[1].state == net::Session::SeatView::State::playing
+                                         : arcade_room && direct_room->view().seat[1].present;
+            if (step == 0 && seated) {
+                step = 1, due = now + std::chrono::seconds(std::atoi(test_remove));
+            } else if (step == 1 && now >= due && (net_room || arcade_room)) {
+                step = 2, due = now + std::chrono::seconds(2);
+                menu.open(make_root());
+                menu.push(net_room ? lobby_page() : direct_room_page());
+                const bool asked = menu.press(net_room ? "Seat 2" : "2P ");
+                std::printf("spikeout: SPIKEOUT_TEST_REMOVE: seat 2's row %s, page %s\n", asked ? "pressed" : "NOT FOUND", menu.top_name().c_str());
+                std::fflush(stdout);
+            } else if (step == 2 && now >= due) {
+                step = 3;
+                const bool removed = menu.press("Remove ");
+                std::printf("spikeout: SPIKEOUT_TEST_REMOVE: Remove %s, page %s\n", removed ? "pressed" : "NOT FOUND", menu.top_name().c_str());
+                std::fflush(stdout);
             }
         }
 #endif
@@ -7261,9 +7335,11 @@ int main(int argc, char** argv) {
         if (netgame && (!netgame->running || shared.spectating) && !netgame->host && netgame->session().room_closed()) {
             const bool watched = shared.spectating;
             const bool watch_waiting = !watched && netgame->spectator; // (let in, the game not here yet: issue #9)
-            net_leave("the host closed the room");
+            const bool removed = netgame->session().removed();
+            net_leave(removed ? "the host removed us from the room" : "the host closed the room");
             net_notice = watched ? "THE GAME YOU WATCHED ENDED"
                          : watch_waiting ? "COULDN'T WATCH: THE HOST STOPPED ANSWERING"
+                         : removed       ? "THE HOST REMOVED YOU FROM THE ROOM"
                                          : "THE HOST CLOSED THE ROOM";
             net_notice_until = now + std::chrono::seconds(6);
             std::printf("notice: %s\n", net_notice.c_str());
@@ -7392,6 +7468,15 @@ int main(int argc, char** argv) {
             static std::vector<uint64_t> direct_ids, nearby_ids;
             if (direct_discovery && changed_ids(direct_discovery->poll(), direct_ids)) direct_refreshed = {};
             if (discovery && changed_ids(discovery->poll(), nearby_ids)) join_refreshed = {};
+        }
+        // (the host's Network game page before the start: made again as players come and go, its seats' rows chosen to
+        // remove them only while someone is there)
+        if (menu_ready && menu.is_open() && menu.top_name() == "Network game" && netgame && netgame->host && !netgame->running) {
+            static std::string seated;
+            std::string now_seated;
+            for (const auto& s : netgame->session().seats())
+                now_seated += std::to_string(static_cast<int>(s.state)) + ":" + std::to_string(s.player) + ";";
+            if (std::exchange(seated, now_seated) != now_seated) menu.replace(lobby_page());
         }
         if (menu_ready && menu.is_open() && now - direct_refreshed >= std::chrono::milliseconds(250)) {
             if (menu.top_name() == "Arcade link room") {

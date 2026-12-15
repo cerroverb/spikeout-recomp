@@ -687,8 +687,11 @@ void Menu::build() {
         // by their grade, shorter beside a pill)
         const char* look = it.progress_look == 'g' ? " green" : it.progress_look == 'r' ? " red" : "";
         const std::string shorter = it.badge.empty() ? "" : " short";
+        // (rounded once its end is in the track's rounded end (5dp: 2-5% of the bar), not only at 100: a link of 0.1 ms, 99%,
+        // showed a flat end and a dark sliver there, the owner, 2026-12-15)
+        const int round_from = shorter.empty() ? 97 : 95;
         if (it.progress >= 0)
-            rml += "<span class=\"pbar" + shorter + look + "\"><span class=\"pfill" + std::string(it.progress >= 100 ? " full" : "") +
+            rml += "<span class=\"pbar" + shorter + look + "\"><span class=\"pfill" + std::string(it.progress >= round_from ? " full" : "") +
                    "\" style=\"width: " + std::to_string(std::clamp(it.progress, 0, 100)) + "%;\">" + kGloss + "</span></span>";
         const bool slider = it.slider_max > 0 && it.level;
         if (slider) { // (the bar's look; past the mark (100%) the fill orange)
@@ -746,7 +749,8 @@ void Menu::build() {
 
 // ---- A code page (MenuPage::code) ----
 // The code's box, then the on-screen keyboard: its letters kCodeColumns a
-// row, and a row of Delete and Join (each half the width).
+// row, and a row of Back, Delete and Join (each a third of the width; Back: a mouse or a finger had no way back but Esc /
+// B, the owner, 2026-12-15).
 namespace {
 constexpr int kCodeColumns = 8;
 }
@@ -770,8 +774,9 @@ void Menu::build_code() {
         if (k % kCodeColumns == kCodeColumns - 1 || k == letters - 1) rml += "</div>";
     }
     rml += "<div class=\"krow\">";
-    key(letters, "DELETE", " wide");
-    key(letters + 1, c.done_label, c.text.size() >= c.min_length ? " wide ready" : " wide");
+    key(letters + 2, "BACK", " third");
+    key(letters, "DELETE", " third");
+    key(letters + 1, c.done_label, c.text.size() >= c.min_length ? " third ready" : " third");
     rml += "</div>";
     impl_->doc->GetElementById("rows")->SetInnerRML(rml);
     impl_->doc->GetElementById("note")->SetInnerRML(escape(stack_.back().note));
@@ -789,14 +794,18 @@ void Menu::select_key(int k) {
 
 void Menu::code_move(int dx, int dy) {
     CodeInput& c = *stack_.back().code;
+    c.arrows = true;
     const int letters = static_cast<int>(c.alphabet.size());
-    const int rows = (letters + kCodeColumns - 1) / kCodeColumns + 1; // (the last: Delete, Join)
+    const int rows = (letters + kCodeColumns - 1) / kCodeColumns + 1; // (the last: Back, Delete, Join)
+    const int last[3] = {letters + 2, letters, letters + 1};           // (its keys, left to right)
+    const int under[3] = {1, kCodeColumns / 2, kCodeColumns - 2};      // (the letters' column above each)
     int row = c.key < letters ? c.key / kCodeColumns : rows - 1;
-    int col = c.key < letters ? c.key % kCodeColumns : c.key == letters ? 0 : kCodeColumns / 2;
-    if (row == rows - 1) col = (col + dx * (kCodeColumns / 2) + kCodeColumns) % kCodeColumns; // (two keys)
+    int at = c.key == letters + 2 ? 0 : c.key == letters ? 1 : 2; // (in the last row)
+    int col = c.key < letters ? c.key % kCodeColumns : under[at];
+    if (row == rows - 1 && dx) at = (at + dx + 3) % 3, col = under[at];
     else col = (col + dx + kCodeColumns) % kCodeColumns;
     row = (row + dy + rows) % rows;
-    if (row == rows - 1) c.key = col < kCodeColumns / 2 ? letters : letters + 1;
+    if (row == rows - 1) c.key = last[dy ? col * 3 / kCodeColumns : at];
     else c.key = std::min(row * kCodeColumns + col, letters - 1);
     build_code();
 }
@@ -815,6 +824,10 @@ void Menu::code_press(int k) {
     std::shared_ptr<CodeInput> c = stack_.back().code; // (kept: Join may pop the page)
     const int letters = static_cast<int>(c->alphabet.size());
     c->key = k;
+    if (k == letters + 2) { // (Back)
+        pop();
+        return;
+    }
     if (k < letters) {
         code_type(std::string(1, c->alphabet[static_cast<std::size_t>(k)]));
     } else if (k == letters) {
@@ -926,7 +939,9 @@ bool Menu::code_event(const SDL_Event& e) {
             build_code();
             return true;
         case SDL_SCANCODE_RETURN:
-        case SDL_SCANCODE_KP_ENTER: if (!e.key.repeat) code_press(letters + 1); return true;
+        case SDL_SCANCODE_KP_ENTER: // (after the arrows: the key chosen, as a pad's A; after typing: the done key)
+            if (!e.key.repeat) code_press(c.arrows ? c.key : letters + 1);
+            return true;
         case SDL_SCANCODE_SPACE: // (a space where the text may have one; else the on-screen key)
             if (c.alphabet.find(' ') != std::string::npos) code_type(" ");
             else if (!e.key.repeat) code_press(c.key);
@@ -938,6 +953,7 @@ bool Menu::code_event(const SDL_Event& e) {
         default: break;
         }
         const SDL_Keycode k = e.key.key ? e.key.key : SDL_GetKeyFromScancode(e.key.scancode, e.key.mod, false);
+        bool typed = true; // (a letter typed: Enter is the done key again; Shift, Alt and other keys leave it as it was)
         if ((e.key.mod & SDL_KMOD_CTRL) && k == SDLK_V) {
             if (char* clip = SDL_GetClipboardText()) {
                 code_type(clip);
@@ -955,7 +971,10 @@ bool Menu::code_event(const SDL_Event& e) {
             code_type((e.key.mod & SDL_KMOD_SHIFT) && k == SDLK_MINUS ? "_" : "-");
         } else if (k == SDLK_PERIOD || e.key.scancode == SDL_SCANCODE_KP_PERIOD) {
             code_type(".");
+        } else {
+            typed = false;
         }
+        if (typed) c.arrows = false;
         return true;
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -1091,6 +1110,19 @@ void Menu::clear() {
     if (!f) return;
     f();
     refresh();
+}
+
+// (tests: the top page's first row whose label starts with `label` selected and pressed, as Enter on it)
+bool Menu::press(const std::string& label) {
+    if (stack_.empty() || stack_.back().code || stack_.back().text) return false;
+    const auto& items = stack_.back().items;
+    for (std::size_t i = 0; i < items.size(); ++i)
+        if (items[i].label.rfind(label, 0) == 0 && items[i].activate) {
+            select(static_cast<int>(i));
+            activate();
+            return true;
+        }
+    return false;
 }
 
 void Menu::activate() {

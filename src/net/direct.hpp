@@ -30,7 +30,7 @@
 
 namespace net {
 
-constexpr uint8_t kDirectProtocol = 2; // (2: team voice, its own datagrams (kVoice, net/voice_link.hpp))
+constexpr uint8_t kDirectProtocol = 3; // (3: the host removes a player before the start, kRemoved; 2: team voice, its own datagrams (kVoice, net/voice_link.hpp))
 constexpr std::size_t kDirectSeats = 4;
 constexpr uint16_t kDirectDiscoveryPort = 47327; // (a host's beacon, once a second, on every network it is on)
 
@@ -80,6 +80,7 @@ public:
         bool present = false;
         bool ready = false;
         std::string name;
+        uint64_t joined = 0; // (the host: which player is in the seat, for remove())
     };
     struct View {
         uint8_t seats = 0;
@@ -117,6 +118,9 @@ public:
     uint64_t session() const; // the room's id, as its beacons have it
 
     View view() const;
+    // The host, before the start: player `seat` out of the room (`joined`: the one in the seat as shown, View's; false:
+    // not now, or someone else is there now). It is told; the seat is free for another player.
+    bool remove(uint8_t seat, uint64_t joined);
     // This player ready (or not any more), before the start.
     void set_ready(bool ready);
     // The host: whether the room can start (every seat taken, ready, every pair connected directly), and why not.

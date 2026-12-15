@@ -170,8 +170,9 @@ div { display: block; }
 .rcore { position: absolute; left: -2dp; top: -2dp; width: 4dp; height: 4dp; border-radius: 2dp; background-color: #ffffffcc; }
 .rbadge.o { background-color: transparent; color: #ff9a3c; border: 2dp #ff6a1f; }
 .row.selected .rbadge.o { color: #1a0705; border-color: #1a0705; }
-.rbadge { flex: 0 0 auto; width: 76dp; height: 20dp; line-height: 20dp; margin: 4dp 0 0 10dp; text-align: center; font-size: 15dp;
-	border-radius: 10dp; border: 1dp #000000; background-color: #4a4a50; color: #e8e8ec; }
+.rbadge { flex: 0 0 auto; box-sizing: border-box; width: 80dp; height: 22dp; line-height: 18dp; margin: 3.5dp 0 0 10dp;
+	text-align: center; font-size: 15dp; /* (one border width for every look: SET READY and READY the same box, centred in the row) */
+	border-radius: 11dp; border: 2dp #000000; background-color: #4a4a50; color: #e8e8ec; }
 .rbadge.g { background-color: #5fd35f; color: #0d2a0d; }
 .rbadge.y { background-color: #ffd34a; color: #2a2000; }
 .rbadge.r { background-color: #e05555; color: #ffffff; }
@@ -313,6 +314,8 @@ div { display: block; }
 	width: 196dp;
 	font-size: 22dp;
 }
+
+.ckey.third { width: 129dp; font-size: 22dp; } /* (Back, Delete, Join: a row of three) */
 
 .ckey.ready { color: #ff9a3c; }
 

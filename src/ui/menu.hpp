@@ -114,7 +114,8 @@ struct CodeInput {
     std::size_t min_length = 6;  // for the done key (a name: 1)
     std::string done_label = "JOIN";
     std::string text;     // so far
-    int key = 0;          // the on-screen key selected: the letters, then Delete, the done key
+    int key = 0;          // the on-screen key selected: the letters, then Delete, the done key, Back
+    bool arrows = false;  // (the arrows used since typing last: Enter presses the key chosen, not the done key)
     std::function<void(const std::string&)> done; // the done key (Enter, Start), the text long enough
 };
 
@@ -192,6 +193,7 @@ public:
     void replace(MenuPage page); // the top page made again (its items changed), the same row selected where it can be
     const std::string& top_name() const { static const std::string none; return stack_.empty() ? none : stack_.back().name; }
     std::size_t depth() const { return stack_.size(); } // pages open (0: closed)
+    bool press(const std::string& label); // (tests: the top page's row whose label starts so, pressed)
     void refresh();           // the values again (changed from outside)
     // Waits for a key or pad button: on_event sees each input event until it
     // returns true. Esc cancels. The prompt shows under the items meanwhile.
