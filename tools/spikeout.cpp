@@ -117,6 +117,7 @@
 #include "bot_presses.hpp" // (tests: SPIKEOUT_TEST_BOT)
 #include "speed_report.hpp"
 #include "settings.hpp"
+#include "voice_chat.hpp"    // (team voice: docs/voice.md)
 #include "player_report.hpp" // (spikeout.log, crash reports, Report a problem)
 #include "pad_layouts.hpp"   // (layouts for pads and sticks SDL has none for: the community database, a generic one)
 #include "net_record.hpp"    // (a network game recorded: its state and every seat's inputs, gamerun --net-replay)
@@ -873,6 +874,8 @@ public:
         if (const m3::Dsb2* dsb = board_->music()) return dsb->now_playing();
         return std::nullopt;
     }
+    // Team voice: the voices mixed into what this output plays, and what it played kept for the echo canceller.
+    void set_voice_tap(tools::VoiceTap* tap) { voice_tap_ = tap; }
     // Silent and still while the game is paused (the menu).
     void pause(bool on) {
         paused_ = on;
@@ -931,6 +934,7 @@ private:
             board_->render(buffer_.data() + static_cast<std::size_t>(rendered) * done, until - done, rendered);
             done = until;
         }
+        if (tools::VoiceTap* tap = voice_tap_.load()) tap->mix(buffer_.data(), frames, rendered); // (the front pair's)
         played_ += frames;
         if (mode_ != 2) {
             SDL_PutAudioStreamData(stream, buffer_.data(), static_cast<int>(frames * 2 * static_cast<std::size_t>(channels)));
@@ -974,6 +978,7 @@ private:
     SDL_AudioStream* stream_ = nullptr; // (with the callback)
     SDL_AudioStream* rear_ = nullptr;   // two outputs: the rear pair's
     int mode_ = 0;                      // SpeakerSetup::mode
+    std::atomic<tools::VoiceTap*> voice_tap_{nullptr};
     bool paused_ = false;
 };
 
@@ -3461,11 +3466,19 @@ int main(int argc, char** argv) {
     shared.midi_burst = midi_burst;
     shared.dma_instant = dma_instant;
     shared.sleep_pacing = sleep_pacing;
+    tools::VoiceTap voice_tap(m3::Scsp::kSampleRate); // (team voice, before the sound: its audio thread mixes from it until it goes)
     std::unique_ptr<Sound> sound;
     auto speaker_setup = [&] { return SpeakerSetup{settings.speakers, settings.front_output, settings.rear_output}; };
     start_step("setting up the sound");
     if (!mute) sound = std::make_unique<Sound>(roms, effects_volume(settings), music_volume(settings), speaker_setup());
     shared.sound = sound.get();
+    // Team voice (tools/voice_chat.hpp): the voices mixed into the game's own output, what it played given back to the
+    // echo canceller; with no sound, an output of their own
+    tools::VoiceChat voice_chat;
+    tools::MicTest mic_test; // (Sound > Microphone test: the microphone only while its page is shown)
+    bool mic_hear = false; // (its Hear yourself: off again whenever its page is left)
+    bool voice_toggled = false; // (Voice mode Toggle: the microphone switched on by Push-to-talk)
+    if (sound) sound->set_voice_tap(&voice_tap), voice_chat.set_tap(&voice_tap);
 
 #ifdef SPIKEOUT_GPU
     // The 3D on the GPU too (one board; linked test runs draw it in software),
@@ -4555,7 +4568,7 @@ int main(int argc, char** argv) {
     // Display (the picture's shape and what's shown over it), Graphics (the 3D's quality: speed against sharpness)
     // and Filters (the arcade picture's look), the owner's three pages. Settings that do nothing as things are set
     // are left out (made again as they change): Widescreen HUD at the arcade's shape, 2D softness with Sharp.
-    std::function<ui::MenuPage()> display_page_made, filters_page_made;
+    std::function<ui::MenuPage()> display_page_made, filters_page_made, sound_page_made;
     auto display_page = [&] {
         ui::MenuPage p{"Display", "", {}};
         p.items.push_back({"Fullscreen", "Play fullscreen or in a window.", [&] { return on_off(settings.fullscreen); },
@@ -4564,6 +4577,7 @@ int main(int argc, char** argv) {
                                SDL_SetWindowFullscreen(window, settings.fullscreen);
                                changed();
                            }});
+        p.items.back().toggle = true; // (a switch)
         static constexpr const char* kShapeNames[] = {"Arcade", "The window's", "16:10", "16:9", "21:9"};
         p.items.push_back({"Picture shape",
                            "Arcade: the screen as the cabinet's. Wider shapes open the gameplay's 3D out to the "
@@ -4577,7 +4591,7 @@ int main(int argc, char** argv) {
                                set_up_3d();
                                menu.replace(display_page_made()); // (Widescreen HUD shown or not)
                            }});
-        if (shared.extend > 0)
+        if (shared.extend > 0) {
             p.items.push_back({"Widescreen HUD",
                                "With a wider picture shape: the game's energy bars, scores, credits, the other players "
                                "and the radar moved out to the corners, the time and the "
@@ -4588,6 +4602,8 @@ int main(int argc, char** argv) {
                                    changed();
                                    set_up_3d();
                                }});
+            p.items.back().toggle = true; // (a switch)
+        }
         p.items.push_back({"Show FPS",
                            "The frames shown a second, in the top right corner (the arcade's are 57.5).",
                            [&] { return on_off(settings.show_fps); },
@@ -4596,6 +4612,7 @@ int main(int argc, char** argv) {
                                if (!settings.show_fps) menu.set_fps("");
                                changed();
                            }});
+        p.items.back().toggle = true; // (a switch)
         p.items.push_back({"Network status",
                            "In a network game, each seat under the frame rate: the players, their connection (bars "
                            "and round trip), and who joined, left or dropped.",
@@ -4604,6 +4621,7 @@ int main(int argc, char** argv) {
                                settings.show_net = !settings.show_net;
                                changed();
                            }});
+        p.items.back().toggle = true; // (a switch)
         p.items.push_back(back_item());
         return p;
     };
@@ -4642,6 +4660,7 @@ int main(int argc, char** argv) {
                                changed();
                                set_up_3d();
                            }});
+        p.items.back().toggle = true; // (a switch)
         p.items.push_back({"3D renderer",
                            "Which part of your computer draws the 3D: the graphics card (GPU), or the processor "
                            "(CPU, the reference the GPU is checked against).",
@@ -4664,6 +4683,7 @@ int main(int argc, char** argv) {
                                settings.smooth_motion = !settings.smooth_motion;
                                changed();
                            }});
+        p.items.back().toggle = true; // (a switch)
         p.items.push_back(back_item());
         return p;
     };
@@ -4758,6 +4778,67 @@ int main(int argc, char** argv) {
                                  settings.sound_volume, 200));
         p.items.push_back(volume("Music", "The music board's tunes. 100% is the arcade's level; up to 200%.",
                                  settings.music_volume, 200));
+        // Team voice (tools/voice_chat.hpp, docs/voice.md)
+        p.items.push_back({"Voice chat",
+                           "Talk with the other players of a network or arcade link game, and hear them. The microphone "
+                           "opens only once Push-to-talk (Controls) is first pressed. Off: nothing heard, nothing sent.",
+                           [&] { return on_off(settings.voice_chat); },
+                           [&](int) {
+                               settings.voice_chat = !settings.voice_chat;
+                               changed();
+                               menu.replace(sound_page_made()); // (its other items shown or not)
+                           }});
+        p.items.back().toggle = true; // (a switch)
+        if (settings.voice_chat) { // (off: the rest of voice hidden, as 2D softness with Sharp)
+        p.items.push_back({"Voice mode",
+                           "Hold: the microphone on while Push-to-talk is held. Toggle: each press turns it on or off. "
+                           "Either way only speech is sent.",
+                           [&] { return std::string(settings.voice_toggle ? "Toggle" : "Hold"); },
+                           [&](int) {
+                               settings.voice_toggle = !settings.voice_toggle;
+                               voice_toggled = false;
+                               changed();
+                           }});
+        p.items.push_back(volume("Voice volume", "The other players' voices only. 100% as they come; up to 200%.",
+                                 settings.voice_volume, 200));
+        p.items.push_back({"Echo cancellation",
+                           "Takes the game's sound and the other players' voices out of your microphone, so that they "
+                           "don't hear themselves or the game through your speakers. With headphones it can be off.",
+                           [&] { return on_off(settings.echo_cancel); },
+                           [&](int) {
+                               settings.echo_cancel = !settings.echo_cancel;
+                               changed();
+                           }});
+        p.items.back().toggle = true; // (a switch)
+        p.items.push_back({"Microphone test",
+                           "Speak and watch the bar: green means your team hears you (the speech gate lets it through). "
+                           "Works alone, with no room; nothing is sent.",
+                           {}, {}, [&] {
+                               ui::MenuPage t{"Microphone test", "", {}};
+                               t.items.push_back({"Microphone",
+                                                  "Speak as you would in a game. Green: your team hears you. Yellow: "
+                                                  "loud. Red: too loud. Nothing is sent.",
+                                                  [&] {
+                                                      if (!mic_test.error().empty()) return mic_test.error();
+                                                      if (!mic_test.ready()) return std::string("Opening...");
+                                                      return std::string(mic_test.segments() >= tools::MicTest::kLoud ? "Too loud"
+                                                                         : mic_test.quiet()                            ? "Quiet"
+                                                                                                                       : "Good");
+                                                  }, {}, {}, true});
+                               t.items.back().meter = [&] { return mic_test.segments(); };
+                               t.items.back().meter_segments = tools::MicTest::kSegments;
+                               t.items.back().meter_yellow = tools::MicTest::kYellow;
+                               t.items.back().meter_red = tools::MicTest::kLoud;
+                               t.items.push_back({"Hear yourself",
+                                                  "Plays your microphone back as your team hears it: the echo canceller, "
+                                                  "then coded and decoded at the game's quality. Best with headphones.",
+                                                  [&] { return on_off(mic_hear); },
+                                                  [&](int) { mic_hear = !mic_hear; }});
+                               t.items.back().toggle = true; // (a switch)
+                               t.items.push_back(back_item());
+                               menu.push(std::move(t));
+                           }});
+        }
         // The outputs SDL has, by name ("" the default), and how many channels one has.
         auto outputs = [] {
             std::vector<std::string> names{""};
@@ -4813,6 +4894,7 @@ int main(int argc, char** argv) {
         p.items.push_back(back_item());
         return p;
     };
+    sound_page_made = sound_page;
     // Controls: one page for a player (the menu shows player 1's only; player 2's settings stay, for a second cabinet
     // with --boards 2 or several pads on one computer later). The device at the top picks whose buttons the rows
     // show and set: the keyboard or a connected pad (choosing a pad makes it the player's). Both always play.
@@ -4958,7 +5040,9 @@ int main(int argc, char** argv) {
             "Saves the game as it is (one cabinet, not in network play). Within 5 seconds of a load it goes back to the "
             "game before the load instead.",
             "Opens your saves, newest first: Enter loads one.",
-            "A picture of the game as the window draws it, into the screenshots folder."};
+            "A picture of the game as the window draws it, into the screenshots folder.",
+            "Team voice in a network or arcade link game: held to talk (or pressed to turn the microphone on and off: "
+            "Sound > Voice mode)."};
         for (std::size_t h = 0; h < tools::kHotkeys; ++h) {
             const std::string name = tools::kHotkeyNames[h];
             p.items.push_back(
@@ -5010,7 +5094,7 @@ int main(int argc, char** argv) {
                                if (device_pad()) {
                                    settings.pad_buttons[player] = tools::Settings::defaults().pad_buttons[player];
                                    settings.pad_menu_button = 0;
-                                   settings.hotkey_pads = {};
+                                   settings.hotkey_pads = tools::kDefaultHotkeyPads;
                                    menu_button_held_by = 0;
                                } else {
                                    settings.keys[player] = tools::Settings::defaults().keys[player];
@@ -5085,6 +5169,7 @@ int main(int argc, char** argv) {
                                    s.set_free_play(!s.free_play());
                                    arcade_changed = true;
                                }});
+            p.items.back().toggle = true; // (a switch)
             p.items.push_back({"Demo sound", "Sound in the demo between games (the test menu's ADVERTISE SOUND).",
                                [&] { return on_off(tools::ArcadeSettings{arcade_words}.advertise_sound()); },
                                [&](int) {
@@ -5092,6 +5177,7 @@ int main(int argc, char** argv) {
                                    s.set_advertise_sound(!s.advertise_sound());
                                    arcade_changed = true;
                                }});
+            p.items.back().toggle = true; // (a switch)
         }
         p.items.push_back(back_item());
         return p;
@@ -5452,6 +5538,7 @@ int main(int argc, char** argv) {
                                settings.detailed_log = !settings.detailed_log;
                                changed();
                            }});
+        p.items.back().toggle = true; // (a switch)
         if (net::report::available() && net::report::can_log_in()) {
             if (login.empty())
                 p.items.push_back({"Log in to GitHub", "To send the report from here (a GitHub account, free).", {}, {},
@@ -5712,7 +5799,7 @@ int main(int argc, char** argv) {
                            }});
         p.items.push_back({"ROM set", "The game's ROM set, spikeofe.zip: which one is used.", {}, {},
                            [&] { menu.push(rom_page()); }});
-        if (net::UpdateCheck::available())
+        if (net::UpdateCheck::available()) {
             p.items.push_back({"Check for updates",
                                "At each start, asks GitHub whether a newer version is out, and says so in this menu, where "
                                "it can be installed. This is version " + std::string(net::kVersion) + ".",
@@ -5721,6 +5808,8 @@ int main(int argc, char** argv) {
                                    settings.check_updates = !settings.check_updates;
                                    changed();
                                }});
+            p.items.back().toggle = true; // (a switch)
+        }
         // (the version an update replaced, kept beside the game until the next update: started again from here)
         if (install_place && !netgame && !update_install_off && net::install::can_go_back(*install_place))
             if (const auto last = net::install::read_state(*install_place); last && !last->from.empty())
@@ -5759,12 +5848,14 @@ int main(int argc, char** argv) {
         if (boards == 1) // (one cabinet's saves: F10 opens the same page)
             p.items.push_back({"Saves", "Your save states (" + hotkey_text(tools::Hotkey::Save) + " saves one, " + hotkey_text(tools::Hotkey::Load) + " opens this list): load or delete one.", {}, {},
                                [&] { menu.push(saves_page()); }});
-        if (net::report::available()) // (the same as Network play's: the question covers every problem since 2026-11-12)
+        if (net::report::available()) { // (the same as Network play's: the question covers every problem since 2026-11-12)
             p.items.push_back({"Send reports", kSendReportsText, [&] { return on_off(settings.send_reports >= 1); },
                                [&](int) {
                                    settings.send_reports = settings.send_reports >= 1 ? 0 : 2;
                                    changed();
                                }});
+            p.items.back().toggle = true; // (a switch)
+        }
         p.items.push_back(back_item());
         return p;
     };
@@ -6420,12 +6511,14 @@ int main(int argc, char** argv) {
                                         {}, {}, [&] { menu.push(direct_page()); }});
         p.items.push_back({"Player name", "The name the other players see. Enter: change it.", [&] { return player_name(settings); },
                            {}, [&] { menu.push(name_page()); }});
-        if (net::report::available())
+        if (net::report::available()) {
             p.items.push_back({"Send reports", kSendReportsText, [&] { return on_off(settings.send_reports >= 1); },
                                [&](int) {
                                    settings.send_reports = settings.send_reports >= 1 ? 0 : 2;
                                    changed();
                                }});
+            p.items.back().toggle = true; // (a switch)
+        }
         // (no input delay, board mode or rollback to set: chosen by themselves, net_begin; the owner's choice)
         p.items.push_back(back_item());
         return p;
@@ -6847,6 +6940,12 @@ int main(int argc, char** argv) {
                 running = false;
 #endif
             }
+#ifdef SPIKEOUT_GPU
+            const bool menu_shown = menu.is_open();
+#else
+            const bool menu_shown = false;
+#endif
+            if (hotkey(e, tools::Hotkey::Talk) && settings.voice_toggle && !menu_shown) voice_toggled = !voice_toggled;
             if (hotkey(e, tools::Hotkey::Screenshot)) {
                 const std::string path = shared.shots_dir + "spikeout-" + std::to_string(shown_number[shared.netplay ? shared.local : 0]) + ".png";
 #ifdef SPIKEOUT_GPU
@@ -7569,6 +7668,58 @@ int main(int argc, char** argv) {
         static std::array<net::Session::SeatView::State, net::kMaxSeats> seat_was{};
         static std::array<std::chrono::steady_clock::time_point, net::kMaxSeats> seat_news{};
         lap("links logged");
+        // Team voice (tools/voice_chat.hpp): each frame drawn, the room we are in (a network game's, or an arcade link
+        // room's, from its waiting room on: never a spectator), push-to-talk held (or toggled on); never while the menu
+        // is open (its keys are the menu's then)
+        {
+            tools::VoiceChat::Room room;
+            const tools::VoiceChat::Room* in = nullptr;
+            if (netgame && !netgame->spectator) {
+                net::Session& session = netgame->session();
+                room.id = session.session_id(), room.my_seat = session.own_seat();
+                const auto seats = session.seats();
+                for (std::size_t s = 0; s < seats.size() && s < voice::kSeats; ++s)
+                    room.seats[s] = seats[s].state == net::Session::SeatView::State::playing ||
+                                    seats[s].state == net::Session::SeatView::State::joining;
+                room.send = [&session](uint8_t s, const std::vector<uint8_t>& d) { session.send_voice(s, d); };
+                room.take = [&session] {
+                    std::vector<std::pair<uint8_t, std::vector<uint8_t>>> out;
+                    for (auto& v : session.take_voice()) out.emplace_back(v.seat, std::move(v.data));
+                    return out;
+                };
+                in = &room;
+            } else if (direct_room) {
+                const net::DirectRoom::View v = direct_room->view();
+                net::DirectRoom& dr = *direct_room;
+                room.id = dr.session(), room.my_seat = v.my_seat;
+                for (uint8_t s = 0; s < v.seats && s < voice::kSeats; ++s) room.seats[s] = v.seat[s].present && s != v.my_seat;
+                room.send = [&dr](uint8_t s, const std::vector<uint8_t>& d) { dr.send_voice(s, d); };
+                room.take = [&dr] {
+                    std::vector<std::pair<uint8_t, std::vector<uint8_t>>> out;
+                    for (auto& d : dr.take_voice()) out.emplace_back(d.seat, std::move(d.data));
+                    return out;
+                };
+                in = &room;
+            }
+            const auto talk = static_cast<std::size_t>(tools::Hotkey::Talk);
+            bool held = false;
+            if (!menu.is_open()) {
+                const bool* keys = SDL_GetKeyboardState(nullptr);
+                if (settings.hotkey_keys[talk] > 0 && keys && keys[settings.hotkey_keys[talk]]) held = true;
+                if (settings.hotkey_pads[talk] > 0)
+                    for (SDL_Gamepad* pad : player_pads())
+                        if (pad && SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(settings.hotkey_pads[talk] - 1))) held = true;
+            }
+            if (!in) voice_toggled = false;
+            voice_chat.update(in, {settings.voice_chat, settings.voice_toggle ? voice_toggled : held, settings.voice_volume,
+                                   settings.echo_cancel});
+            // (Sound > Microphone test: its page shown, the meter moved ~20 times a second)
+            const bool testing = menu.is_open() && menu.top_name() == "Microphone test";
+            if (!testing) mic_hear = false; // (its page left: off)
+            mic_test.update(testing, mic_hear, settings.echo_cancel, settings.voice_volume);
+            static auto meter_at = now;
+            if (testing && now - meter_at > std::chrono::milliseconds(50)) meter_at = now, menu.refresh();
+        }
         if (menu_ready && now - net_status_at > std::chrono::milliseconds(250)) {
             net_status_at = now;
             std::vector<ui::NetRow> net_rows;
@@ -7729,6 +7880,10 @@ int main(int argc, char** argv) {
                     default: break;
                     }
                     if (shared.spectating && netgame->running && s == shared.local) r.look = ui::NetRow::Look::you; // (the one watched)
+                    if (v.state != State::open && !(v.state == State::gone && v.left)) { // (team voice: its microphone after the name)
+                        r.mic = static_cast<int>(voice_chat.mic(static_cast<uint8_t>(s), settings.voice_chat));
+                        r.talking = v.state == State::me && voice_chat.talking();
+                    }
                     net_rows.push_back(std::move(r));
                 }
                 // (spectators: an eye and how many after the header, in the room and in the game: the owner's choice)
@@ -7920,6 +8075,8 @@ int main(int argc, char** argv) {
                         r.ms = l.one_way_ms >= 0 ? std::max(1, static_cast<int>(std::lround(l.one_way_ms))) : -1;
                         r.bars = std::max(1, tools::link_bars(l)); // (as the room's rows: tools::link_bars)
                     }
+                    r.mic = static_cast<int>(voice_chat.mic(s, settings.voice_chat)); // (team voice)
+                    r.talking = s == v.my_seat && voice_chat.talking();
                     net_rows.push_back(std::move(r));
                 }
                 // (the speed: frames and waits over the last 3 s)

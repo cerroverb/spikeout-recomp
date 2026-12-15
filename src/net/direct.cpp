@@ -51,7 +51,9 @@ enum Kind : uint8_t {
     kBeacon,     // host -> every network it is on (kDirectDiscoveryPort): build, room, name, seats, taken, started, port
     kPunch,      // host -> a joiner's addresses (the lobby's): only to open the host's router to them
     kClosed,     // host -> every network its beacons go to: room: it is closed (an older build ignores it: gone in 3 s)
+    kVoice,      // player -> player: team voice (net/voice_link.hpp makes and reads it), never waited for
 };
+constexpr std::size_t kVoiceKept = 64; // (voice datagrams come and not yet taken: the oldest go first)
 
 constexpr std::size_t kPiece = 1200;                         // a segment's piece (a datagram's safe size)
 constexpr auto kInGameLimit = std::chrono::seconds(10);      // a player waited for this long is gone
@@ -205,6 +207,7 @@ struct DirectRoom::Impl {
     };
     std::mutex send_lock;
     std::deque<Held> held;
+    std::deque<DirectRoom::VoiceDatagram> voice_in; // (team voice come, for take_voice)
     std::mt19937 loss_random{12345};
 
     void say(const std::string& s) {
@@ -403,6 +406,12 @@ struct DirectRoom::Impl {
         Peer& p = peer[from];
         p.heard = Clock::now();
         if (!p.address) p.address = d.from; // (the first place it answered from)
+        if (kind == kVoice) {
+            if (!p.present) return;
+            if (voice_in.size() >= kVoiceKept) voice_in.pop_front();
+            voice_in.push_back({from, r.rest()});
+            return;
+        }
         switch (kind) {
         case kReady:
             if (hosting) p.ready = r.u8() != 0;
@@ -764,6 +773,24 @@ DirectRoom::View DirectRoom::view() const {
             v.links[a][b] = v.links[b][a] = Impl::worse(la, lb);
         }
     return v;
+}
+
+void DirectRoom::send_voice(uint8_t seat, const std::vector<uint8_t>& data) {
+    Impl& m = *impl_;
+    std::lock_guard g(m.lock);
+    if (m.my_seat == 0xFF || seat >= m.seats || seat == m.my_seat || !m.peer[seat].present || data.empty() || m.stopped) return;
+    Writer w = m.head(kVoice);
+    w.u8(m.my_seat);
+    w.bytes(data.data(), data.size());
+    m.send_peer(seat, w);
+}
+
+std::vector<DirectRoom::VoiceDatagram> DirectRoom::take_voice() {
+    Impl& m = *impl_;
+    std::lock_guard g(m.lock);
+    std::vector<VoiceDatagram> out(std::make_move_iterator(m.voice_in.begin()), std::make_move_iterator(m.voice_in.end()));
+    m.voice_in.clear();
+    return out;
 }
 
 void DirectRoom::set_ready(bool ready) {

@@ -36,7 +36,7 @@ using Clock = std::chrono::steady_clock;
 // (kUrgent: a drop's messages (kSuspect, kHave, kIdle) as datagrams too, beside the reliable ones: in internet tests a
 // player's goodbye held the others 2-5 s, those waiting behind one-board backups' pieces in the reliable channel,
 // 2026-11-07; each harmless twice)
-enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9, kClosed = 10 };
+enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9, kClosed = 10, kVoice = 11 };
 constexpr uint8_t kNoSeat = 0xFF;
 
 // Control messages, on the reliable channel.
@@ -716,6 +716,7 @@ struct Session::Impl {
         Address to;
         std::vector<uint8_t> data;
     };
+    std::deque<Session::VoiceDatagram> voice_in; // (team voice come, for take_voice)
     std::deque<Held> held_out;
     struct HeldIn { // (what came, held until the download would have delivered it)
         Clock::time_point due;
@@ -1692,6 +1693,9 @@ struct Session::Impl {
             const uint64_t seq = r.u64();
             std::vector<uint8_t> node = r.bytes();
             if (r.ok()) cb.node(from, seq, std::move(node));
+        } else if (type == kVoice && !watch_mode) { // (team voice: Session::send_voice)
+            if (voice_in.size() >= Session::kVoiceKept) voice_in.pop_front();
+            voice_in.push_back({from, std::vector<uint8_t>(r.here(), r.here() + r.left())});
         }
     }
 
@@ -3652,6 +3656,30 @@ void Session::send_node(uint64_t seq, std::vector<uint8_t> node) {
     for (uint8_t s = 0; s < kMaxSeats; ++s)
         if (s != m.my_seat && m.peers[s].present && m.peers[s].connected && !m.peers[s].dropped)
             for (int k = 0; k < 2; ++k) m.send_peer(m.peers[s], w);
+}
+
+void Session::send_voice(uint8_t seat, const std::vector<uint8_t>& data) {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    if (m.watch_mode || m.my_seat == kNoSeat || seat >= kMaxSeats || seat == m.my_seat || data.empty()) return;
+    const auto& p = m.peers[seat];
+    if (!p.present || !p.connected || p.dropped) return;
+    Writer w = header(kVoice, m.session, m.me());
+    w.out.insert(w.out.end(), data.begin(), data.end());
+    m.send_peer(p, w);
+}
+
+std::vector<Session::VoiceDatagram> Session::take_voice() {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    std::vector<VoiceDatagram> out(std::make_move_iterator(m.voice_in.begin()), std::make_move_iterator(m.voice_in.end()));
+    m.voice_in.clear();
+    return out;
+}
+
+uint8_t Session::own_seat() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->watch_mode ? kNoSeat : impl_->my_seat;
 }
 
 bool Session::seated() const {

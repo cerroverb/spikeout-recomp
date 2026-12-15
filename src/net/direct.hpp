@@ -30,7 +30,7 @@
 
 namespace net {
 
-constexpr uint8_t kDirectProtocol = 1;
+constexpr uint8_t kDirectProtocol = 2; // (2: team voice, its own datagrams (kVoice, net/voice_link.hpp))
 constexpr std::size_t kDirectSeats = 4;
 constexpr uint16_t kDirectDiscoveryPort = 47327; // (a host's beacon, once a second, on every network it is on)
 
@@ -146,6 +146,16 @@ public:
         std::array<double, kDirectSeats> waited_by{}; // time waited (s), by the seat waited for
     };
     Counters counters() const;
+
+    // Team voice (what is in it: net/voice_link.hpp): `data` to seat `seat`'s player, a datagram of its own, once (one
+    // lost is lost; nothing waits for it).
+    void send_voice(uint8_t seat, const std::vector<uint8_t>& data);
+    struct VoiceDatagram {
+        uint8_t seat = 0;
+        std::vector<uint8_t> data;
+    };
+    // The voice datagrams come since the last call (at most 64: the oldest go first).
+    std::vector<VoiceDatagram> take_voice();
 
     // Unblock the link's waits for good (quitting).
     void stop();

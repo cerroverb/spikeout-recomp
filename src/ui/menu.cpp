@@ -298,6 +298,7 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         "#watchb .key { font-size: 15dp; padding: 0 6dp; margin: 0 2dp; border: 1dp #c8ccd4; border-radius: 4dp; "
         "background-color: #2a2e38; font-effect: none; } "
         "#watchb .pill { display: inline-block; padding: 4dp 14dp; background-color: #0b0d12d9; border: 1dp #000000; border-radius: 16dp; } "
+        ".mic { width: 15dp; height: 15dp; margin: 0 0 3.5dp 5dp; } " // (team voice, after the name: as the platform's icon, the capitals' height on their line)
         ".plat { width: 15dp; height: 15dp; margin: 0 6dp 3.5dp 0; } .noplat { width: 15dp; height: 15dp; margin: 0 6dp 3.5dp 0; } " // (as the flag: the capitals' height, on their line)
         ".badges { display: flex; justify-content: flex-end; height: 19dp; margin-bottom: 3dp; } " // (a seat's badges, under it)
         ".badge { font-size: 13dp; line-height: 16dp; height: 16dp; padding: 0 6dp; margin-left: 4dp; border-radius: 8dp; "
@@ -375,6 +376,10 @@ void Menu::set_net(const std::vector<NetRow>& rows, const std::string& header, c
                    kTints[static_cast<int>(r.look)] + ";\"/>";
         if (has_flag(r)) rml += "<img class=\"flag\" sprite=\"flag-" + r.country + "\"/>";
         rml += "<span class=\"name\">" + escape(r.name) + "</span>";
+        // (team voice: the microphone after the name, before the time (whose width stays as it is): the owner's choices)
+        if (r.mic >= 0)
+            rml += std::string("<img class=\"mic\" sprite=\"") + (r.mic == 0 ? "mic-off" : "mic") + "\" style=\"image-color: " +
+                   (r.mic == 2 ? "#5fd35f" : r.mic == 1 ? "#ffffff" : "#9a9a9a") + ";\"/>";
         if (!r.status.empty()) { // (our own row: none, its name at the right edge as the others' bars)
             rml += "<span class=\"st\">" + escape(r.status) + "</span>";
             if (r.progress >= 0)
@@ -409,8 +414,9 @@ void Menu::set_net(const std::vector<NetRow>& rows, const std::string& header, c
         rml += "</div>";
         // (its badges on a line of their own under it: how its machine plays, and how often it was gone back for lately
         // (few green, some yellow, many red: the bands to be tuned with real networks))
-        if (!r.mode.empty() || r.rollbacks >= 0) {
+        if (!r.mode.empty() || r.rollbacks >= 0 || r.talking) {
             rml += "<div class=\"badges\">";
+            if (r.talking) rml += "<span class=\"badge g\">TALKING</span>";
             if (!r.mode.empty()) rml += "<span class=\"badge mode\">" + escape(r.mode) + "</span>";
             if (r.rollbacks >= 0)
                 rml += "<span class=\"badge " + std::string(r.rollbacks <= 2 ? "g" : r.rollbacks <= 15 ? "y" : "r") + "\">RB " +
@@ -662,7 +668,7 @@ void Menu::build() {
                    escape(it.label) + "</span></div>";
             continue;
         }
-        rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.tall ? " tall" : "") + (it.dim ? " dim" : "") +
+        rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.meter ? " metered" : "") + (it.tall ? " tall" : "") + (it.dim ? " dim" : "") +
                (static_cast<int>(i) == selected_ ? " selected" : "") + "\" id=\"r" + std::to_string(i) + "\">" + picture +
                "<span class=\"label\">" +
                (impl_->flags.count(it.country) ? "<img class=\"flag\" sprite=\"flag-" + it.country + "\"/>" : std::string()) +
@@ -696,8 +702,20 @@ void Menu::build() {
                        "%; width: " + share(level - mark) + "%;\">" + kGloss + "</span>";
             rml += "</span>";
         }
-        if (it.value) {
-            rml += slider ? "<span class=\"value svalue\">" : it.progress >= 0 ? "<span class=\"value pvalue" + shorter + "\">" : "<span class=\"value\">"; // (beside a bar: a fixed width)
+        if (it.meter) { // (a level meter: separate segments, lit green, yellow, red)
+            const int lit = it.meter();
+            rml += "<span class=\"meter\">";
+            for (int s = 0; s < it.meter_segments; ++s)
+                rml += std::string("<span class=\"seg") +
+                       (s >= lit ? "" : s >= it.meter_red ? " r" : s >= it.meter_yellow ? " y" : " g") + "\"></span>";
+            rml += "</span>";
+        }
+        if (it.toggle && it.value) { // (a switch: its knob at the right and green when on)
+            const bool on = it.value() == "On";
+            rml += std::string("<span class=\"switch") + (on ? " on\">" : "\">") +
+                   "<span class=\"shade\"></span><span class=\"knob\">" + std::string(kGloss) + "</span></span>"; // (a groove: its flat fill, the shadow of its top edge, the knob glossy as the bars)
+        } else if (it.value) {
+            rml += slider || it.meter ? "<span class=\"value svalue\">" : it.progress >= 0 ? "<span class=\"value pvalue" + shorter + "\">" : "<span class=\"value\">"; // (beside a bar: a fixed width)
             if (it.change) rml += "<span class=\"arrow back\">&lt;&nbsp;&nbsp;</span>";
             rml += escape(it.value());
             if (it.change) rml += "<span class=\"arrow\">&nbsp;&nbsp;&gt;</span>";
