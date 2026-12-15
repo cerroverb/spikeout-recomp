@@ -991,9 +991,15 @@ struct Session::Impl {
             if (!p.line_set) { // (the same network: a line many times faster, so from far higher)
                 p.line = LinePace(fast_line(p.address) ? kPaceMax / 2 : kLineStart, kPaceMax), p.line_set = true;
                 c.depth = 0.003, c.changed = now;
+                // (tests: SPIKEOUT_PACE_JUMP_OLD=1, a delay's jump taken for a full line, as before 2026-12-13)
+                static const bool old_jump = std::getenv("SPIKEOUT_PACE_JUMP_OLD") != nullptr;
+                p.line.set_old_jump(old_jump);
             }
             p.line.on_rtt(p.rtt);
-            p.line.update(now, c.held);
+            double others = 0; // (this machine's other channels sending now, or a moment ago (between two sends): the same uplink)
+            for (const Peer& o : peers)
+                if (&o != &p && o.present && o.line_set && (o.line.busy() || !o.rel.out.empty())) others += o.line.rate();
+            p.line.update(now, c.held, others);
             c.held = false, c.rate = p.line.rate();
             static const bool pace_log = std::getenv("SPIKEOUT_PACE_LOG") != nullptr; // (tests: each second's pace)
             if (pace_log && now - c.changed >= std::chrono::milliseconds(std::getenv("SPIKEOUT_PACE_LOG")[0] == '2' ? 200 : 1000) && (p.sent || p.resent || !p.rel.out.empty())) {
