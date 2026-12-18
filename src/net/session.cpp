@@ -36,7 +36,8 @@ using Clock = std::chrono::steady_clock;
 // (kUrgent: a drop's messages (kSuspect, kHave, kIdle) as datagrams too, beside the reliable ones: in internet tests a
 // player's goodbye held the others 2-5 s, those waiting behind one-board backups' pieces in the reliable channel,
 // 2026-11-07; each harmless twice)
-enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9, kClosed = 10, kVoice = 11, kRemoved = 12 };
+enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9, kClosed = 10, kVoice = 11, kRemoved = 12,
+                      kProbe = 13 }; // (a route tested: routes(), on_probe)
 constexpr uint8_t kNoSeat = 0xFF;
 
 // Control messages, on the reliable channel.
@@ -463,6 +464,21 @@ struct Session::Impl {
         uint64_t answers_seen = 0;   // (its channel's Reliable::answers at the pace's last turn)
         Clock::time_point stuck_at{}; // (its pace stuck since: LinePace::stuck)
         bool stuck_told = false;      // (and the player told so)
+        // Its route lost, others tested (routes(), docs/sending.md "A way gone dead, another tried"): nothing heard, or
+        // nothing acknowledged, for kLostAfter; a round of tests to each of its addresses (and through our relay); the
+        // first round's answers chose another route, pinned there (what comes from elsewhere doesn't move it back).
+        bool lost = false;
+        Clock::time_point probed{};      // (the last round sent)
+        uint32_t probe_round = 0;
+        std::vector<Address> probe_to;   // (that round's routes, by index)
+        std::vector<bool> probe_ok;      // (and which answered)
+        bool pinned = false;
+        Clock::time_point switched{};    // (when it last moved to another route)
+        Address failed{};                // (the route it left: not tested again until failed_until)
+        Clock::time_point failed_until{};
+        Clock::time_point direct_tried{}; // (on our relay: its direct routes tested now and then)
+        Address heard_from{};            // (where it last sent from, not through our relay: a router may have moved it)
+        Clock::time_point echo_at{};     // (when a datagram of ours it had last came back in one of its: our way to it alive)
         uint64_t delivered_seen = 0; // (its channel's Reliable::delivered at the pace's last turn)
         unsigned resent = 0, sent = 0; // (pieces this second)
         // (the host: every board's state on its way to it, its pieces' sequence numbers [state_first, state_end))
@@ -735,7 +751,16 @@ struct Session::Impl {
         for (const TestLine::Cut& c : test_line.cuts) {
             if (t < c.from || t >= c.to) continue;
             if (c.seat < 0) return true;
-            if (c.seat < int{kMaxSeats} && peers[static_cast<std::size_t>(c.seat)].present && peers[static_cast<std::size_t>(c.seat)].address.same_place(to)) return true;
+            if (c.seat >= int{kMaxSeats} || !peers[static_cast<std::size_t>(c.seat)].present) continue;
+            const Peer& p = peers[static_cast<std::size_t>(c.seat)];
+            if (c.route) { // (only the route it was on as the cut began, its others as before: routes())
+                if (!c.caught) c.caught = true, c.at_ip = p.address.ip, c.at_port = p.address.port, c.at_relayed = p.address.relayed;
+                if (to.ip == c.at_ip && to.port == c.at_port && to.relayed == c.at_relayed) return true;
+                continue;
+            }
+            // (the seat: every address it may be at, through our relay too)
+            if (p.address.same_place(to) || std::any_of(p.candidates.begin(), p.candidates.end(), [&](const Address& a) { return a.same_place(to); }))
+                return true;
         }
         return false;
     }
@@ -1014,6 +1039,115 @@ struct Session::Impl {
         static const bool old = std::getenv("SPIKEOUT_OLD_PACE") != nullptr;
         return old;
     }
+    // ---- A route lost, others tested (docs/sending.md "A way gone dead, another tried", issue 52) ----
+    // A player reached sends only where it answered from (send_peer), so a way gone dead stayed dead for the rest of the
+    // game: nothing heard from it, or nothing it acknowledged (our way to it dead, its to us not: LinePace::stuck), for
+    // kLostAfter, and a round of small tests (kProbe) goes to each of its addresses and to its public ones through our
+    // relay, the game's own datagrams still going the old way meanwhile. It answers each on every way back to us (its
+    // own may be the dead one). At the round's end: the route in use answered, it stays (a slow line's late answers, not
+    // a dead one); else the first that did, straight before through our relay; at most once in kSwitchRest, the route
+    // left not tested again for kRouteRest. On our relay, the straight ones are tested every kDirectEvery and taken
+    // when one answers. Players only (a spectator's own path, the arcade link's, as before).
+    static constexpr std::chrono::milliseconds kLostAfter{1000};  // (inside the 3 s a vanished player is let go in)
+    static constexpr std::chrono::milliseconds kProbeLeast{200};  // (a round: this, or one and a half round trips)
+    static constexpr std::chrono::milliseconds kProbeMost{800};
+    static constexpr std::chrono::milliseconds kSwitchRest{2000};
+    static constexpr std::chrono::milliseconds kRouteRest{10000};
+    static constexpr std::chrono::milliseconds kDirectEvery{5000};
+    static std::string route_text(const Address& a) { return a.str() + (a.relayed ? " (through our relay)" : ""); }
+    std::string who_is(uint8_t s) const { return peers[s].name.empty() ? "seat " + std::to_string(s + 1) : peers[s].name; }
+    void routes(Clock::time_point now) {
+        for (uint8_t s = 0; s < kMaxSeats; ++s) {
+            Peer& p = peers[s];
+            if (s == my_seat || !p.present || !p.reached || p.dropped || said_bye[s]) {
+                p.lost = false, p.probe_to.clear(), p.probe_ok.clear();
+                continue;
+            }
+            // (heard from, but none of ours come back in what it sends: our way to it dead, its to us not; in play only,
+            // where datagrams go both ways every frame)
+            const bool unheard = now - p.heard > kLostAfter;
+            const bool unechoed = started && !unheard && p.echo_at != Clock::time_point{} && now - p.echo_at > kLostAfter;
+            const bool lost = unheard || unechoed || (p.line_set && p.line.stuck());
+            if (lost != p.lost) {
+                p.lost = lost;
+                detail(lost ? who_is(s) + " lost on its route " + route_text(p.address) + ": its other routes tested"
+                            : who_is(s) + " answers on its route " + route_text(p.address) + " again");
+            }
+            const auto round = std::clamp(std::chrono::milliseconds(p.rtt > 0 ? p.rtt * 3 / 2 + 50 : 0), kProbeLeast, kProbeMost);
+            if (!p.probe_to.empty() && now - p.probed >= round) { // (a round's end: its answers)
+                int in_use = -1, best = -1;
+                for (std::size_t i = 0; i < p.probe_to.size(); ++i) {
+                    if (!p.probe_ok[i]) continue;
+                    if (p.probe_to[i] == p.address) in_use = static_cast<int>(i);
+                    else if (best < 0 || (p.probe_to[static_cast<std::size_t>(best)].relayed && !p.probe_to[i].relayed)) best = static_cast<int>(i);
+                }
+                const bool better = best >= 0 && p.address.relayed && !p.probe_to[static_cast<std::size_t>(best)].relayed;
+                if (in_use < 0 && best >= 0 && (p.lost || better) && now - p.switched >= kSwitchRest)
+                    switch_route(s, p, p.probe_to[static_cast<std::size_t>(best)], now);
+                p.probe_to.clear(), p.probe_ok.clear();
+            }
+            // (tests: SPIKEOUT_TEST_RELAY_ONLY sends every way through our relay (send()), so a straight way tried there
+            // answered and was taken: the link shown DIRECT with all of it still relayed, internet case relay, 2026-12-18.
+            // As on a network that only a relay crosses: no straight way tried)
+            static const bool relay_only = std::getenv("SPIKEOUT_TEST_RELAY_ONLY") != nullptr;
+            const bool direct_due = !relay_only && !p.lost && p.address.relayed && now - p.direct_tried >= kDirectEvery;
+            if (!(p.lost || direct_due) || !p.probe_to.empty()) continue;
+            if (direct_due) p.direct_tried = now;
+            const auto add = [&](Address a) {
+                if (a.ip == 0 || a.port == 0 || p.probe_to.size() >= 24 || (relay_only && !a.relayed)) return;
+                if (now < p.failed_until && a == p.failed) return;
+                if (direct_due && a.relayed) return;
+                for (const Address& b : p.probe_to)
+                    if (b == a) return;
+                p.probe_to.push_back(a);
+            };
+            if (p.lost) add(p.address); // (the route in use: answering, it was a slow line's, not a dead one)
+            add(Address{p.heard_from.ip, p.heard_from.port});
+            const bool relay = turn && turn->relayed();
+            for (const Address& a : p.candidates) {
+                add(Address{a.ip, a.port});
+                if (relay && !private_address(a.ip)) add(Address{a.ip, a.port, true});
+            }
+            if (relay && !private_address(p.heard_from.ip)) add(Address{p.heard_from.ip, p.heard_from.port, true});
+            p.probe_ok.assign(p.probe_to.size(), false);
+            p.probed = now, ++p.probe_round;
+            for (std::size_t i = 0; i < p.probe_to.size(); ++i) {
+                Writer w = header(kProbe, session, my_seat);
+                w.u32((p.probe_round << 8) | static_cast<uint32_t>(i)), w.u8(0);
+                send(p.probe_to[i], w);
+            }
+        }
+    }
+    void on_probe(uint8_t s, Peer& p, const Address& at, Reader& r) {
+        const uint32_t tag = r.u32();
+        const uint8_t answer = r.u8();
+        if (!r.ok() || said_bye[s]) return;
+        p.heard = Clock::now(); // (alive, whichever way came)
+        if (answer == 0) { // (answered every way back: the way it came, where we send, each of its addresses)
+            Writer w = header(kProbe, session, my_seat);
+            w.u32(tag), w.u8(1);
+            std::vector<Address> sent;
+            const auto to = [&](const Address& a) {
+                if (a.ip == 0 || a.port == 0 || std::find(sent.begin(), sent.end(), a) != sent.end() || sent.size() >= 24) return;
+                sent.push_back(a), send(a, w);
+            };
+            to(at), to(p.address);
+            for (const Address& a : p.candidates) to(Address{a.ip, a.port});
+            return;
+        }
+        const uint32_t i = tag & 0xFF;
+        if ((tag >> 8) == (p.probe_round & 0xFFFFFF) && i < p.probe_ok.size()) p.probe_ok[i] = true;
+    }
+    void switch_route(uint8_t s, Peer& p, const Address& to, Clock::time_point now) {
+        detail(who_is(s) + ": its route moved from " + route_text(p.address) + " to " + route_text(to) +
+               (p.lost ? " (the old one lost)" : " (straight again)"));
+        p.failed = p.address, p.failed_until = now + kRouteRest;
+        p.address = to, p.pinned = true, p.switched = now, p.lost = false, p.echo_at = now; // (ours given time to come back)
+        p.line_set = false, p.rtt_floor = -1; // (its pace measured anew on the new way: pace())
+        if (p.stuck_told) log("Reaching " + who_is(s) + " another way"); // (it was told "Trouble reaching": now this)
+        p.stuck_told = false, p.stuck_at = now;
+    }
+
     static constexpr double kLineStart = 256e3;
     static constexpr std::chrono::milliseconds kTellStuck{4000}; // (past the 3 s a vanished player is let go in)
     void pace(Peer& p, Clock::time_point now) {
@@ -1725,6 +1859,10 @@ struct Session::Impl {
         // back as present below, take charge of the empty cabinets from us
         // and leave its inputs to no one).
         if (p.dropped) return;
+        if (type == kProbe) { // (a route tested: never what makes a player present, nor moves where we send)
+            if (p.present && p.reached && !watch_mode && my_seat != kNoSeat) on_probe(from, p, d.from, r);
+            return;
+        }
         if (!p.present) {
             // (the host, before its welcome: from any of its addresses; joining a
             // game whose host has moved on, the seat it hosts from is learnt then)
@@ -1735,8 +1873,10 @@ struct Session::Impl {
         // Where it answers from is where to send (a router may move it);
         // straight to it rather than through our relay, once that works.
         const auto now = Clock::now();
-        if (!p.reached || !d.from.relayed || now - p.direct_heard > std::chrono::seconds(1)) p.address = d.from;
-        if (!d.from.relayed) p.direct_heard = now;
+        // (not a route a test chose (routes()): in a way dead one way only it still brings the other's datagrams, and
+        // moving back to it would leave ours lost again; tested anew when that route is lost in turn)
+        if (!p.pinned && (!p.reached || !d.from.relayed || now - p.direct_heard > std::chrono::seconds(1))) p.address = d.from;
+        if (!d.from.relayed) p.direct_heard = now, p.heard_from = d.from;
         p.reached = true;
         if (!said_bye[from] && !(watch_mode && from != host_seat)) p.heard = now; // (after a goodbye, what still comes isn't a sign of life: dropped at once)
         p.connected = true;
@@ -1892,7 +2032,7 @@ struct Session::Impl {
     void on_reliable(uint8_t from, Peer& p, Reader& r) {
         const uint32_t ack = r.u32();
         const Reliable::Sack sack = read_sack(r);
-        if (const auto echo = read_way(r, p.way)) p.line.on_echo(echo->first, echo->second, Clock::now());
+        if (const auto echo = read_way(r, p.way)) p.line.on_echo(echo->first, echo->second, Clock::now()), p.echo_at = Clock::now();
         const uint8_t has = r.u8();
         if (!r.ok()) return;
         p.rel.acked(ack, sack);
@@ -2571,7 +2711,7 @@ struct Session::Impl {
         const auto sample = read_way(r, p.way);
         const uint8_t n = r.u8();
         if (!r.ok()) return;
-        if (sample) p.line.on_echo(sample->first, sample->second, Clock::now());
+        if (sample) p.line.on_echo(sample->first, sample->second, Clock::now()), p.echo_at = Clock::now();
         p.their_time = their_time, p.their_time_at = Clock::now();
         if (echo) p.rtt = static_cast<int>(now_ms() - echo) - held;
         for (uint8_t s = 0; s < n && s < kMaxSeats; ++s) p.acks[s] = r.u64();
@@ -3013,6 +3153,7 @@ struct Session::Impl {
                 continue;
             }
             if (is_host && !leaving) serve_watchers(now);
+            if (my_seat != kNoSeat && !leaving) routes(now); // (a route lost: its others tested)
             if (started && !leaving) check_drops();
             if (my_seat != kNoSeat && !leaving && my_status != Session::Status{} && now - status_sent > kStatusEvery) send_status();
             if (take_wanted && !mine_from && !leaving && (authority() != take_asked || now - take_sent > kTakeRetry))

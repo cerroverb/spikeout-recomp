@@ -3,6 +3,7 @@
 #include "net/digest.hpp"
 #include "net/direct.hpp"
 #include "net/pace.hpp"
+#include "net/test_line.hpp"
 #include "net/session.hpp"
 #include "net/stun.hpp"
 #include "net/update.hpp"
@@ -424,6 +425,82 @@ TEST_CASE("net session: two machines on this one, inputs each frame, a hash, a g
     guest.reset();
     CHECK(host_seen.wait([&] { return host_seen.idle[1].has_value(); }));
     CHECK_EQ(*host_seen.idle[1], 210u);
+}
+
+// A way gone dead in play while another of the player's addresses still works (issue 52's second problem: the same way
+// kept for the rest of the game): its others tested, the game moved to one that answers, inputs going both ways again
+// well inside the 3 s a silent player is let go in. One way only too: ours to it dead, its to us not.
+static void route_lost_case(bool both_ways) {
+    Seen host_seen, guest_seen;
+    std::mutex said_lock;
+    std::vector<std::string> said; // (both machines' log file lines)
+    auto with_detail = [&](Seen& s) {
+        Session::Callbacks cb = s.callbacks();
+        cb.detail = [&](const std::string& line) {
+            std::lock_guard g(said_lock);
+            said.push_back(line);
+        };
+        return cb;
+    };
+    Session host(with_detail(host_seen), 42);
+    CHECK(host.host("host", 2));
+    const std::vector<Address> others = host.candidates(); // (this PC's own networks: the routes besides loopback)
+    if (others.empty()) return; // (a machine on no network: no other route to try)
+    GameInfo game{host.session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host.port()}, others};
+    Session guest(with_detail(guest_seen), 42);
+    CHECK(guest.join(game, "guest"));
+    for (int i = 0; i < 300 && !host.all_seats_taken(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(host.all_seats_taken());
+    if (!host.all_seats_taken()) return;
+    host.start(StartInfo{});
+    CHECK(guest_seen.wait([&] { return guest_seen.started; }));
+    uint64_t f = 10;
+    const auto play = [&](std::chrono::milliseconds how_long) { // (both pressing, a frame each 17 ms)
+        const auto until = std::chrono::steady_clock::now() + how_long;
+        while (std::chrono::steady_clock::now() < until) {
+            host.local_input(f, {static_cast<uint8_t>(f), 1, 2, 3});
+            guest.local_input(f, {static_cast<uint8_t>(f + 100), 4, 5, 6});
+            ++f;
+            std::this_thread::sleep_for(std::chrono::milliseconds(17));
+        }
+    };
+    play(std::chrono::milliseconds(1500));
+    // The guest's way to the host dead from now on (the way it is on: loopback); the host's to it too, or not.
+    TestLine to_host, to_guest;
+    to_host.cuts.push_back({0, 0, 1e9, true});
+    to_guest.cuts.push_back({1, 0, 1e9, true});
+    guest.set_test_line(to_host);
+    if (both_ways) host.set_test_line(to_guest);
+    const uint64_t cut_at = f;
+    play(std::chrono::milliseconds(4000));
+    const uint64_t end = f;
+    // Every frame from the cut on came both ways, nobody let go.
+    const auto has = [&](Seen& s, uint8_t seat, uint64_t frame) { // (s.lock held: in its wait, or taken here)
+        return std::any_of(s.inputs[seat].begin(), s.inputs[seat].end(), [&](const auto& in) { return in.first == frame; });
+    };
+    CHECK(host_seen.wait([&] { return has(host_seen, 1, end - 1); }));
+    CHECK(guest_seen.wait([&] { return has(guest_seen, 0, end - 1); }));
+    {
+        std::lock_guard g(host_seen.lock);
+        CHECK(has(host_seen, 1, cut_at + 10));
+        CHECK(!host_seen.idle[1].has_value());
+    }
+    {
+        std::lock_guard g(guest_seen.lock);
+        CHECK(!guest_seen.idle[0].has_value());
+    }
+    std::lock_guard g(said_lock);
+    const auto said_it = [&](const std::string& what) {
+        return std::any_of(said.begin(), said.end(), [&](const std::string& s) { return s.find(what) != std::string::npos; });
+    };
+    CHECK(said_it("its route moved from 127.0.0.1:" + std::to_string(host.port())));
+}
+
+TEST_CASE("net session: a way gone dead in play, another of the player's addresses tested and taken") {
+    route_lost_case(true);
+}
+TEST_CASE("net session: a way dead one way only (ours to it), another taken; its own to us kept") {
+    route_lost_case(false);
 }
 
 TEST_CASE("net session: the host closing the room before the game starts takes the others out") {
