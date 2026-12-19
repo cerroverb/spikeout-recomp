@@ -351,6 +351,44 @@ The host leaving (2026-10-27, the owner's choices):
   code, took seat 1 from frame 2991; no hash check differing anywhere.
   (Before the deploy it came back under a new code, and the old one found
   nothing: the fallback.)
+
+Losing everyone at once (2026-12-19, issue 52's third problem, the owner's
+choices):
+- A player of an internet game who loses every other player at the same
+  moment, with no goodbye, can't tell the host gone from its own connection
+  gone. It was always taken for the host leaving: the player went on alone
+  as the host of a second copy of the room, the real one often still there.
+- Now (Session::held, asked for with hold_when_alone: only a player who
+  joined by the room's code) its game stands still, dimmed, and the lobby
+  is asked over a connection of its own whether the code still has that
+  room (tools/room_return.hpp, tools/room_rejoin.hpp):
+  - there: back in as a new player would, with another session beside the
+    old game, which is left only once the room's game has come; what was
+    played alone (the 3 s before the drop) goes;
+  - gone, or its host not answering for 10 s while the lobby does: the game
+    goes on here, this machine its host, listed under the old code if the
+    lobby lets it go, else a new one;
+  - full for 10 s: on here, under a new code;
+  - no lobby: our own internet is down; asked again every 2 s for as long
+    as it takes.
+  "Continue without NAME", held 2 s (a press begun on that screen: Enter,
+  Space, a pad's A or Start, a raw stick's button, the mouse or a finger on
+  it), goes on alone at any moment, under a new code.
+- Never held: the host's goodbye; anyone else still heard (the room goes on
+  at its next host, as above); a LAN game (no lobby to ask); a spectator;
+  the room's own host (its side of the same cut is still to do).
+- While held no room is announced on the LAN and the host's spectators
+  aren't taken over; both from go_on() on.
+- Also fixed: a lobby connection gone dead since the join left a new host's
+  room on no list ("the lobby didn't answer"); another is made (list_again).
+- gamerun does the same with the same code, but starts itself again rather
+  than joining beside the old game (its boards are made once).
+- Tests: unit tests (held, a goodbye, no lobby, a third player still here;
+  each answer to its end), tools/room-return-tests.ps1 (gamerun and the
+  window, through the real lobby: SPIKEOUT_TEST_LINE's cut, counted from
+  the program's first session now, SPIKEOUT_TEST_LOBBY_DOWN=FROM-TO,
+  SPIKEOUT_TEST_LOST_HOLD=SECONDS, gamerun --net-go-on SECONDS).
+
 - Menus: entering a room puts its page straight over the main menu, made
   again (so "Your room" shows); leaving or closing makes it again too.
   Network play's Host and Join aren't there while in a room.

@@ -220,6 +220,7 @@ public:
     // This player's cabinet (its settings EEPROM and backup RAM), before
     // hosting or joining: every machine starts this player's board from it.
     void set_cabinet(std::vector<uint8_t> eeprom, std::vector<uint8_t> backup);
+    std::pair<std::vector<uint8_t>, std::vector<uint8_t>> cabinet() const; // (as given: another session's, for the same player)
     // This player's country (the lobby's welcome: Cloudflare's two letters; none on a LAN): its own seat's, and a
     // host's in the roster it sends (SeatView::country; a joiner's comes from the lobby through the host, expect).
     void set_country(const std::string& country);
@@ -495,6 +496,21 @@ public:
     // This machine hosts the room: from the start, or since the host left a
     // game in progress (host migration: the lowest seat still connected).
     bool hosting() const;
+    // Every other player gone silent at once, none with a goodbye, the host among them: our own connection lost, or
+    // theirs; nobody here can tell (issue 52). With hold_when_alone (an internet game whose room the frontend can look
+    // up on the lobby: tools/room_return.hpp) the game is held: the frontend stops its frames while held(), and either
+    // goes back to the room (another session, this one left) or calls go_on(), hosting the room from there as after
+    // any host gone. Without it, or with anyone else still here: the host's change at once, as ever.
+    struct Lost {
+        std::string who;      // the host's name
+        bool several = false; // others lost with it
+    };
+    void hold_when_alone(bool on);
+    bool held() const { return held_.load(std::memory_order_relaxed); } // (no lock: asked each frame)
+    std::optional<Lost> lost() const;
+    void go_on();
+    // Joining: why the host refused us ("": it didn't).
+    std::string refused() const;
     // The host: its room's beacons reach no one (net::Announcing): a room on this network can't be found.
     bool unannounced() const;
     // The seat whose machine hosts the room now (host migration changes it; 0xFF: not known yet).
@@ -534,6 +550,7 @@ private:
     std::unique_ptr<Impl> impl_;
     std::string error_;
     std::atomic<bool> started_{false};
+    std::atomic<bool> held_{false};
 };
 
 } // namespace net

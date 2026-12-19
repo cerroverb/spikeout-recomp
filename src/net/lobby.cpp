@@ -2,7 +2,10 @@
 #include "net/ca_file.hpp"
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <curl/curl.h>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -21,6 +24,25 @@ struct CurlGlobal {
     CurlGlobal() { curl_global_init(CURL_GLOBAL_DEFAULT); }
     ~CurlGlobal() { curl_global_cleanup(); }
 };
+
+// (asked of a connection being made: given up as the client goes, LobbyClient's own thread joined at once then, not
+// after the connection's 10 s)
+int making(void* stop, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    return static_cast<const std::atomic<bool>*>(stop)->load() ? 1 : 0;
+}
+
+// Tests: SPIKEOUT_TEST_LOBBY_DOWN=FROM-TO, the way to the lobby dead from FROM to TO (seconds from this program's
+// first lobby connection), as this computer's internet going: a connection made fails, one there says nothing.
+bool test_down() {
+    static const auto first = std::chrono::steady_clock::now();
+    static const auto span = [] {
+        std::pair<double, double> s{0, 0};
+        if (const char* v = std::getenv("SPIKEOUT_TEST_LOBBY_DOWN")) std::sscanf(v, "%lf-%lf", &s.first, &s.second);
+        return s;
+    }();
+    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - first).count();
+    return t >= span.first && t < span.second;
+}
 
 // Until the socket has something to read, or `ms` milliseconds.
 void wait_readable(curl_socket_t s, int ms) {
@@ -98,6 +120,7 @@ void LobbyClient::run(std::string url, std::string hello) {
         failed_ = true;
         changed_.notify_all();
     };
+    if (test_down()) return fail("the lobby: no connection (a test)");
     CURL* c = curl_easy_init();
     if (!c) return fail("can't start libcurl");
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
@@ -105,6 +128,9 @@ void LobbyClient::run(std::string url, std::string hello) {
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
     set_ca_file(c);
+    curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, making);
+    curl_easy_setopt(c, CURLOPT_XFERINFODATA, &stop_);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "spikeout-recomp");
     if (const CURLcode r = curl_easy_perform(c); r != CURLE_OK) {
         curl_easy_cleanup(c);
@@ -121,6 +147,10 @@ void LobbyClient::run(std::string url, std::string hello) {
     std::string frame;
     std::vector<char> buffer(16384);
     while (!stop_) {
+        if (test_down()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
         // Out: what's queued (and now and then a ping, answered by the lobby itself).
         std::deque<std::string> out;
         {

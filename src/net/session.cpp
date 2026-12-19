@@ -691,6 +691,12 @@ struct Session::Impl {
     std::array<std::vector<Address>, kMaxSeats> gone_from;
     std::array<Clock::time_point, kMaxSeats> gone_until{};
     std::array<bool, kMaxSeats> said_bye{};
+    // Everyone lost at once with no goodbye (Session::held): when each seat was dropped for its silence; the host's name,
+    // whether others went with it.
+    std::array<Clock::time_point, kMaxSeats> lost_at{};
+    bool hold_alone = false; // (Session::hold_when_alone)
+    std::optional<Session::Lost> lost_all;
+    std::string refused; // (Session::refused)
     std::map<uint64_t, uint64_t> my_hashes;
     std::map<std::pair<uint64_t, uint8_t>, uint64_t> their_hashes;
 
@@ -739,6 +745,13 @@ struct Session::Impl {
     // come out of the line's far end (or dropped), what comes in held until it would come through the download.
     TestLine test_line = TestLine::from_env();
     LineSim line_up, line_down;
+    // (the environment's cuts counted from this program's first session: a player cut off and going back to the room is
+    // another session of the same program, for which the line was cut once)
+    static Clock::time_point first_session() {
+        static const Clock::time_point first = Clock::now();
+        return first;
+    }
+    Clock::time_point cuts_from = first_session();
     void set_line(const TestLine& l) {
         test_line = l;
         line_up = LineSim(LineSim::up(l), epoch, 12345), line_down = LineSim(LineSim::down(l), epoch, 54321);
@@ -746,7 +759,7 @@ struct Session::Impl {
     // (the way to this address simulated dead now: TestLine::cuts, mtu)
     bool cut_off(const Address& to, std::size_t bytes, Clock::time_point now) const {
         if (test_line.cuts.empty() && test_line.mtu <= 0) return false;
-        const double t = std::chrono::duration<double>(now - epoch).count();
+        const double t = std::chrono::duration<double>(now - cuts_from).count();
         if (test_line.mtu > 0 && t >= test_line.mtu_from && static_cast<double>(bytes) > test_line.mtu) return true;
         for (const TestLine::Cut& c : test_line.cuts) {
             if (t < c.from || t >= c.to) continue;
@@ -1819,7 +1832,8 @@ struct Session::Impl {
         }
         if (type == kRefuse) {
             if (!is_host && sess == session && my_seat == kNoSeat) {
-                log("the host refused: " + r.str());
+                refused = r.str();
+                log("the host refused: " + refused);
                 leaving = true;
             }
             return;
@@ -2778,6 +2792,8 @@ struct Session::Impl {
         peers[s].connected = false, peers[s].dropped = true;
         events::add(events::Kind::idle, 0xFF, s, frame);
         drops[s].suspected = true;
+        const bool silent = !said_bye[s] && !parting_seen[s] && !parting_end[s];
+        lost_at[s] = silent ? Clock::now() : Clock::time_point{};
         cabinets[s] = Seat{true, frame, std::nullopt, !parting_end[s]};
         log((peers[s].name.empty() ? "seat " + std::to_string(s + 1) : peers[s].name) + " dropped: idle from frame " +
             std::to_string(frame) +
@@ -2820,13 +2836,37 @@ struct Session::Impl {
             if (host_seat == my_seat) {
                 is_host = true;
                 targets_asked = Clock::time_point{}; // (the networks to announce it on, at once)
-                adopt_watchers();
-                log("the host left: this machine hosts the room now (port " + std::to_string(socket.port()) + ")");
+                if (silent && hold_alone && nobody_else()) {
+                    // Silent, and nobody else left here: our own connection as likely as the host's (issue 52). The game
+                    // stands still (Session::held) while the frontend asks the lobby whether the room goes on without
+                    // us; until then no room of ours is announced, nor its spectators taken from it.
+                    Session::Lost l;
+                    l.who = gone_name[s].empty() ? "seat " + std::to_string(s + 1) : gone_name[s];
+                    for (uint8_t o = 0; o < seats; ++o)
+                        if (o != s && o != my_seat &&
+                            ((peers[o].present && !peers[o].dropped && !said_bye[o]) ||
+                             (lost_at[o] != Clock::time_point{} && Clock::now() - lost_at[o] < std::chrono::seconds(5))))
+                            l.several = true;
+                    lost_all = l;
+                    owner.held_ = true;
+                    log("lost the connection to " + (l.several ? std::string("everyone in the room") : l.who) +
+                        ": the game stands still while the room is looked for");
+                } else {
+                    adopt_watchers();
+                    log("the host left: this machine hosts the room now (port " + std::to_string(socket.port()) + ")");
+                }
             } else {
                 log("the host left: " + (peers[host_seat].name.empty() ? "seat " + std::to_string(host_seat + 1) : peers[host_seat].name) +
                     " hosts the room now");
             }
         }
+    }
+
+    // (no other player heard from: none present but those going silent too)
+    bool nobody_else() const {
+        for (uint8_t o = 0; o < seats; ++o)
+            if (o != my_seat && peers[o].present && peers[o].connected && !peers[o].dropped && !drops[o].suspected) return false;
+        return true;
     }
 
     // A cabinet a player has from frame `x` (taken in a game in progress).
@@ -3110,7 +3150,7 @@ struct Session::Impl {
                     std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - read_from).count()) + " ms");
             const auto now = Clock::now();
             send_held(now); // (tests: SPIKEOUT_TEST_LATENCY's, due)
-            if (is_host && !leaving && now - last_beacon > kBeaconEvery) beacon(now);
+            if (is_host && !leaving && !lost_all && now - last_beacon > kBeaconEvery) beacon(now);
             if (joining && my_seat == kNoSeat && my_watch == kNoSeat && !leaving && now - last_join > kJoinRetry) {
                 last_join = now; // (to every address the host may be at: the first to answer is where it is)
                 Writer w = header(kJoin, session, kNoSeat);
@@ -3318,6 +3358,7 @@ Session::Session(Callbacks callbacks, uint64_t build) : impl_(std::make_unique<I
 void Session::set_test_line(const TestLine& line) {
     std::lock_guard guard(impl_->lock);
     impl_->set_line(line);
+    impl_->cuts_from = impl_->epoch; // (a bench's: from its own start)
 }
 
 Session::~Session() {
@@ -3412,6 +3453,36 @@ void Session::set_cabinet(std::vector<uint8_t> eeprom, std::vector<uint8_t> back
     std::lock_guard guard(impl_->lock);
     impl_->my_eeprom = std::move(eeprom);
     impl_->my_backup = std::move(backup);
+}
+
+std::pair<std::vector<uint8_t>, std::vector<uint8_t>> Session::cabinet() const {
+    std::lock_guard guard(impl_->lock);
+    return {impl_->my_eeprom, impl_->my_backup};
+}
+
+void Session::hold_when_alone(bool on) {
+    std::lock_guard guard(impl_->lock);
+    impl_->hold_alone = on;
+}
+
+std::optional<Session::Lost> Session::lost() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->lost_all;
+}
+
+void Session::go_on() {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    if (!m.lost_all) return;
+    m.lost_all.reset();
+    m.adopt_watchers();
+    m.log("going on without them: this machine hosts the room now (port " + std::to_string(m.socket.port()) + ")");
+    held_ = false;
+}
+
+std::string Session::refused() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->refused;
 }
 
 void Session::set_country(const std::string& country) {

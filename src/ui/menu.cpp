@@ -313,6 +313,17 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         "#swcover { display: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-color: #000000cc; } "
         "#swcover .t { position: absolute; left: 0; width: 100%; top: 44%; text-align: center; font-size: 40dp; color: #ffd34a; "
         "font-effect: outline(2dp #000000); } "
+        // (every other player lost at once: the game held under it, Menu::set_lost; its button fills as it's held)
+        "#lost { display: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-color: #000000cc; } "
+        "#lost .box { position: absolute; left: 0; width: 100%; top: 30%; text-align: center; } "
+        "#lost .title { display: block; font-size: 40dp; color: #ffd34a; font-effect: outline(2dp #000000); } "
+        "#lost .line { display: block; margin-top: 12dp; font-size: 24dp; color: #ffffff; font-effect: outline(2dp #000000); } "
+        "#lobtn { display: block; position: relative; width: 460dp; height: 46dp; margin: 34dp auto 0 auto; "
+        "border: 2dp #5d636e; border-radius: 8dp; background-color: #14171e; } "
+        "#lofill { position: absolute; left: 0; top: 0; height: 100%; width: 0%; background-color: #b8860b; border-radius: 6dp; } "
+        "#lolabel { position: absolute; left: 0; top: 0; width: 100%; line-height: 46dp; text-align: center; font-size: 24dp; color: #ffffff; } "
+        "#lohold { display: block; margin-top: 8dp; font-size: 18dp; color: #c8ccd4; } "
+        "#lohelp { display: block; width: 640dp; margin: 14dp auto 0 auto; font-size: 18dp; color: #8d939e; } "
         "#loading { display: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-color: #0b0d12; } "
         "#loading .box { position: absolute; left: 0; width: 100%; top: 42%; text-align: center; } "
         "#loading .title { display: block; font-size: 44dp; color: #ffd34a; font-effect: outline(2dp #000000); } "
@@ -336,13 +347,15 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         "<span id=\"lsub\"></span>"
         "<div id=\"lbar\"><div id=\"lfill\"><div class=\"gt\"></div><div class=\"gb\"></div></div></div><span id=\"lpct\"></span>"
         "<span class=\"detail\" id=\"ldetail\"></span><div id=\"lsteps\"></div><div id=\"lbtns\"></div></div></div>"
+        "<div id=\"lost\"><div class=\"box\"><span class=\"title\" id=\"lotitle\"></span><span class=\"line\" id=\"loline\"></span>"
+        "<div id=\"lobtn\"><div id=\"lofill\"></div><div id=\"lolabel\"></div></div><span id=\"lohold\"></span><span id=\"lohelp\"></span></div></div>"
         "<div id=\"swcover\"><span class=\"t\" id=\"swtext\"></span></div><div id=\"corner\"><div id=\"fps\"></div></div><div id=\"net\"></div><div id=\"watchb\"></div></body></rml>");
     return true;
 }
 
 void Menu::show_corner() {
     if (!impl_->fps) return;
-    if (fps_shown_ || net_shown_ || loading_shown_ || banner_shown_ || cover_shown_) impl_->fps->Show();
+    if (fps_shown_ || net_shown_ || loading_shown_ || banner_shown_ || cover_shown_ || lost_shown_) impl_->fps->Show();
     else impl_->fps->Hide();
 }
 
@@ -505,6 +518,33 @@ void Menu::set_switch_cover(const std::string& text) {
     if (Rml::Element* e = impl_->fps->GetElementById("swcover")) e->SetProperty("display", text.empty() ? "none" : "block");
     cover_shown_ = !text.empty();
     show_corner();
+}
+
+void Menu::set_lost(const LostScreen& s) {
+    if (!impl_->fps) return;
+    const bool shown = !s.title.empty();
+    if (!shown && !lost_shown_) return;
+    auto text = [&](const char* id, const std::string& t) {
+        if (Rml::Element* e = impl_->fps->GetElementById(id)) e->SetInnerRML(escape(t));
+    };
+    if (shown && (s.title != lost_.title || s.line != lost_.line || s.button != lost_.button || s.hold != lost_.hold || s.help != lost_.help || !lost_shown_))
+        text("lotitle", s.title), text("loline", s.line), text("lolabel", s.button), text("lohold", s.hold), text("lohelp", s.help);
+    if (Rml::Element* e = impl_->fps->GetElementById("lofill"))
+        e->SetProperty("width", std::to_string(static_cast<int>(std::clamp(s.held, 0.0f, 1.0f) * 100.0f)) + "%");
+    if (shown != lost_shown_) {
+        if (Rml::Element* e = impl_->fps->GetElementById("lost")) e->SetProperty("display", shown ? "block" : "none");
+        lost_shown_ = shown;
+        show_corner();
+    }
+    lost_ = s;
+}
+
+bool Menu::lost_button_at(float x, float y) const {
+    Rml::Element* b = impl_->fps && lost_shown_ ? impl_->fps->GetElementById("lobtn") : nullptr;
+    if (!b) return false;
+    const float d = SDL_GetWindowPixelDensity(impl_->window);
+    const Rml::Vector2f o = b->GetAbsoluteOffset(Rml::BoxArea::Border), z = b->GetBox().GetSize(Rml::BoxArea::Border);
+    return x * d >= o.x && y * d >= o.y && x * d < o.x + z.x && y * d < o.y + z.y;
 }
 
 void Menu::set_watch_banner(const std::string& who, const std::string& note) {
@@ -1256,7 +1296,7 @@ bool Menu::handle_event(const SDL_Event& e) {
 }
 
 void Menu::render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t width, uint32_t height) {
-    if ((!open_ && !fps_shown_ && !net_shown_ && !loading_shown_ && !banner_shown_ && !cover_shown_) || !impl_->ctx) return;
+    if ((!open_ && !fps_shown_ && !net_shown_ && !loading_shown_ && !banner_shown_ && !cover_shown_ && !lost_shown_) || !impl_->ctx) return;
     impl_->ctx->SetDimensions(Rml::Vector2i(static_cast<int>(width), static_cast<int>(height)));
     impl_->ratio = static_cast<float>(height) / 720.0f;
     impl_->ctx->SetDensityIndependentPixelRatio(static_cast<float>(height) / 720.0f);

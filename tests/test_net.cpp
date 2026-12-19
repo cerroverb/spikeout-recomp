@@ -7,6 +7,7 @@
 #include "net/session.hpp"
 #include "net/stun.hpp"
 #include "net/update.hpp"
+#include "../tools/room_return.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -691,6 +692,113 @@ TEST_CASE("net session: the host leaving a game in progress, the room goes on: a
                           : f < 51 + kDropHeld   ? in == last
                                                  : in == InputBytes{0xFF, 0xFF, 0xFF, 0xFF});
     CHECK(right);
+}
+
+// Every other player lost at once (issue 52: Session::held). `how`: 0 the host vanishes; 1 it says goodbye; 2 it
+// vanishes, the hold not asked for (a LAN game's, gamerun without a lobby).
+static void lost_alone_case(int how) {
+    Seen host_seen, a_seen;
+    auto host = std::make_unique<Session>(host_seen.callbacks(), 42);
+    CHECK(host->host("host", 2));
+    Session a(a_seen.callbacks(), 42);
+    GameInfo game{host->session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host->port()}, {}};
+    CHECK(a.join(game, "a"));
+    if (how != 2) a.hold_when_alone(true);
+    for (int i = 0; i < 300 && host->ready_players() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    host->start(StartInfo{});
+    CHECK(a_seen.wait([&] { return a_seen.started; }));
+    for (uint64_t f = 1; f <= 50; ++f) {
+        host->local_input(f, {static_cast<uint8_t>(f), 0xFF, 0xFF, 0xFF});
+        a.local_input(f, {0x22, 0xFF, 0xFF, 0xFF});
+    }
+    CHECK(a_seen.wait([&] { return a_seen.inputs[0].size() == 50; }));
+    CHECK(!a.held());
+    if (how == 1) host->leave();
+    else host->vanish();
+    CHECK(a_seen.wait([&] { return a_seen.idle[0].has_value(); }, 8000));
+    for (int i = 0; i < 100 && !a.hosting(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(a.hosting());
+    CHECK_EQ(a.held(), how == 0);
+    CHECK_EQ(a.lost().has_value(), how == 0);
+    if (how != 0) return;
+    CHECK(a.lost()->who == "host");
+    CHECK(!a.lost()->several);
+    a.go_on();
+    CHECK(!a.held());
+    CHECK(!a.lost().has_value());
+    for (uint64_t f = 51; f <= 80; ++f) a.local_input(f, {0x22, 0xFF, 0xFF, 0xFF}); // (and the game goes on, the host's cabinet idle)
+    CHECK(a_seen.wait([&] { return a_seen.inputs[0].size() >= 80; }));
+}
+TEST_CASE("net session: the only other player gone silent: the game held until it's settled, then on as its host") { lost_alone_case(0); }
+TEST_CASE("net session: the only other player leaving with a goodbye: never held") { lost_alone_case(1); }
+TEST_CASE("net session: the only other player gone silent, no room to look up: hosted at once as ever") { lost_alone_case(2); }
+
+TEST_CASE("net session: the host gone silent with another player still here: never held, the room goes on") {
+    Seen host_seen, a_seen, b_seen;
+    auto host = std::make_unique<Session>(host_seen.callbacks(), 42);
+    CHECK(host->host("host", 3));
+    Session a(a_seen.callbacks(), 42), b(b_seen.callbacks(), 42);
+    GameInfo game{host->session_id(), 42, "host", 3, 1, false, Address{0x7F000001u, host->port()}, {}};
+    CHECK(a.join(game, "a"));
+    for (int i = 0; i < 300 && host->ready_players() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(b.join(game, "b"));
+    a.hold_when_alone(true), b.hold_when_alone(true);
+    for (int i = 0; i < 300 && host->ready_players() < 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    host->start(StartInfo{});
+    CHECK(a_seen.wait([&] { return a_seen.started; }));
+    CHECK(b_seen.wait([&] { return b_seen.started; }));
+    for (uint64_t f = 1; f <= 50; ++f) {
+        host->local_input(f, {static_cast<uint8_t>(f), 0xFF, 0xFF, 0xFF});
+        a.local_input(f, {0x22, 0xFF, 0xFF, 0xFF}), b.local_input(f, {0x33, 0xFF, 0xFF, 0xFF});
+    }
+    CHECK(b_seen.wait([&] { return b_seen.inputs[0].size() == 50 && b_seen.inputs[1].size() == 50; }));
+    host->vanish();
+    CHECK(a_seen.wait([&] { return a_seen.idle[0].has_value(); }, 8000));
+    CHECK(b_seen.wait([&] { return b_seen.idle[0].has_value(); }, 8000));
+    CHECK(!a.held());
+    CHECK(!b.held());
+}
+
+// What the search for a lost room does with each answer (tools/room_return.hpp), the lobby and the host made up.
+TEST_CASE("room return: the lobby's and the host's answers, each to its end") {
+    using R = tools::RoomReturn;
+    auto run = [](std::vector<R::Ask> asks, std::vector<R::Join> joins, bool joining = true) {
+        auto n = std::make_shared<std::pair<std::atomic<std::size_t>, std::atomic<std::size_t>>>();
+        R::Steps s;
+        s.again = std::chrono::milliseconds(20), s.full_for = std::chrono::milliseconds(60);
+        s.ask = [=](const R::Stop&) { return asks[std::min<std::size_t>(n->first++, asks.size() - 1)]; };
+        if (joining) s.join = [=](const R::Stop&, const std::function<void(R::Now)>&) { return joins[std::min<std::size_t>(n->second++, joins.size() - 1)]; };
+        R r(std::move(s));
+        for (int i = 0; i < 300 && r.end() == R::End::none; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return r.end();
+    };
+    using A = R::Ask;
+    using J = R::Join;
+    using E = R::End;
+    CHECK(run({A::here}, {J::in}) == E::back);
+    CHECK(run({A::here}, {}, false) == E::back);                                    // (gamerun's: found is enough)
+    CHECK(run({A::no_lobby, A::no_lobby, A::here}, {J::in}) == E::back);            // (our internet down, then back)
+    CHECK(run({A::gone}, {J::in}) == E::gone);
+    CHECK(run({A::here}, {J::unanswered}) == E::unanswered);                        // (listed, its host dead)
+    CHECK(run({A::here, A::no_lobby, A::here}, {J::unanswered, J::in}) == E::back); // (silent for our own internet's sake)
+    CHECK(run({A::here, A::gone}, {J::unanswered}) == E::gone);
+    CHECK(run({A::full}, {J::in}) == E::full);
+    CHECK(run({A::full, A::here}, {J::in}) == E::back);                             // (our old seat let go meanwhile)
+    CHECK(run({A::here}, {J::full}) == E::full);
+    CHECK(run({A::here}, {J::failed, J::in}) == E::back);
+    { // (given up: nothing decided, its thread let go at once)
+        R::Steps s;
+        s.ask = [](const R::Stop&) { return A::no_lobby; };
+        const auto from = std::chrono::steady_clock::now();
+        {
+            R r(std::move(s));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK(r.now() == R::Now::no_internet);
+            r.cancel();
+            CHECK(r.end() == E::none);
+        }
+        CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(1000));
+    }
 }
 
 TEST_CASE("net session: a failed send is for the log file only, not the room page") {
