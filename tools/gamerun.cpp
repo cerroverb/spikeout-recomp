@@ -4547,11 +4547,21 @@ private:
 
 // This program started again with the same options, in this one's place, and its exit code ours (going back to a room
 // lost: the boards here are made once). The tests' cut line and lobby are left out: they were for the first time in.
-[[noreturn]] static void start_again(int argc, char** argv) {
+// `join`: the code to join by where this one hosted the room (its host's options left out); "": the same options.
+[[noreturn]] static void start_again(int argc, char** argv, const std::string& join = {}) {
     std::fflush(stdout), std::fflush(stderr);
+    std::vector<std::string> args(argv, argv + argc);
+    if (!join.empty()) {
+        std::vector<std::string> kept;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (args[i] == "--net-host" || args[i] == "--seats") ++i; // (and its value)
+            else if (args[i] != "--private" && args[i] != "--net-start-alone") kept.push_back(args[i]);
+        }
+        for (const char* a : {"--net-join", join.c_str(), "--net-catch-up"}) kept.push_back(a);
+        args = std::move(kept);
+    }
 #ifdef _WIN32
     _putenv_s("SPIKEOUT_TEST_LINE", ""), _putenv_s("SPIKEOUT_TEST_LOBBY_DOWN", "");
-    std::vector<std::string> args(argv, argv + argc);
     for (std::string& a : args) // (the runtime joins them with spaces as they are)
         if (a.empty() || a.find_first_of(" \t") != std::string::npos) a = "\"" + a + "\"";
     std::vector<const char*> list;
@@ -4560,9 +4570,11 @@ private:
     const intptr_t code = _spawnv(_P_WAIT, argv[0], list.data());
     std::_Exit(code < 0 ? 1 : static_cast<int>(code));
 #else
-    (void)argc;
     unsetenv("SPIKEOUT_TEST_LINE"), unsetenv("SPIKEOUT_TEST_LOBBY_DOWN");
-    execv(argv[0], argv);
+    std::vector<char*> list;
+    for (std::string& a : args) list.push_back(a.data());
+    list.push_back(nullptr);
+    execv(argv[0], list.data());
     std::_Exit(1);
 #endif
 }
@@ -5356,6 +5368,7 @@ int main(int argc_given, char** argv_given) {
     const m3::CommBoardOptions link = link_options(o);
     std::unique_ptr<net::LobbyClient> lobby_client = std::make_unique<net::LobbyClient>(); // (the whole run: a room taken over is listed again, below)
     bool on_lobby = false;
+    std::string hosted_code; // (our own room's, hosting)
     uint64_t net_build = 0; // (asked of the lobby again: going back to a room lost)
     if (networked) {
         if (o.replay || !o.save_state.empty()) {
@@ -5423,6 +5436,7 @@ int main(int argc_given, char** argv_given) {
                     std::fprintf(stderr, "gamerun: the lobby didn't take the game\n");
                     return 1;
                 }
+                hosted_code = *code;
                 std::printf("net: on the lobby as %s (%s)\n", code->c_str(), o.net_private ? "private" : "listed");
                 std::fflush(stdout); // (a test reads the code as it comes)
             }
@@ -5640,53 +5654,75 @@ int main(int argc_given, char** argv_given) {
     // Hosting through the lobby: players joining once the game has started (--net-start-alone, or a seat left
     // empty) let in as the window does, their addresses from the lobby (needed on the internet: without them a
     // router or the relay lets nothing of theirs through).
-    if (netplay && on_lobby && !o.net_host.empty())
-        relist = std::jthread([&lobby_client, &session = netplay->session()](std::stop_token stop) {
-            while (!stop.stop_requested()) {
-                tools::lobby_pump(*lobby_client, session);
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
-        });
-    if (netplay && on_lobby && !o.net_join.empty() && !o.net_spectate) {
+    // (both: every other player lost at once, the room looked for, as the window)
+    if (netplay && on_lobby && !o.net_spectate && (!o.net_join.empty() || !hosted_code.empty())) {
         netplay->session().hold_when_alone(true);
         // (--net-go-on SECONDS: everyone lost, the search for the room given up then, as the window's player holding
         // its button; -1: never)
-        relist = std::jthread([&lobby_client, &session = netplay->session(), code = o.net_join, build = net_build, url = o.lobby_url,
-                               go_on = o.net_go_on, argc, argv](std::stop_token stop) {
-            bool listed = false;
+        relist = std::jthread([&lobby_client, &session = netplay->session(), code = hosted_code.empty() ? o.net_join : hosted_code, build = net_build,
+                               url = o.lobby_url, hosted = !hosted_code.empty(), name = hosted_code.empty() ? std::string("gamerun") : o.net_host,
+                               open = !o.net_private, seats = o.net_seats, go_on = o.net_go_on, argc, argv](std::stop_token stop) mutable {
+            bool listed = hosted, dead = false; // (dead: our connection to the lobby known gone)
             while (!stop.stop_requested()) {
                 // Every other player lost at once (issue 52): the room looked for with the window's own code
                 // (tools/room_return.hpp). Where it's there, the window joins with another session beside the old game;
                 // this process, whose boards are made once, starts itself again instead, its tests' cuts left out.
-                if (session.held()) {
+                if (session.lost_everyone()) {
                     const auto lost = session.lost().value_or(net::Session::Lost{});
                     std::printf("net: lost %s: looking for room %s\n", lost.several ? "everyone" : lost.who.c_str(), code.c_str());
                     std::fflush(stdout);
+                    const auto asked = std::chrono::steady_clock::now();
+                    if (lost.ours) lobby_client->ping();
                     auto asker = std::make_shared<tools::RoomAsker>();
                     asker->build = build, asker->session = session.session_id(), asker->name = "gamerun", asker->code = code, asker->url = url;
+                    asker->ours = lost.ours, asker->key = session.room_key(), asker->lost_at = asked;
                     tools::RoomReturn::Steps steps;
+                    if (lost.several) steps.ours_for = std::chrono::seconds(5);
                     steps.ask = [asker](const tools::RoomReturn::Stop& s) { return (*asker)(s); };
                     tools::RoomReturn search(std::move(steps));
                     using End = tools::RoomReturn::End;
-                    while (search.end() == End::none && !stop.stop_requested() && !(go_on >= 0 && search.seconds() >= go_on))
+                    while (search.end() == End::none && !stop.stop_requested() && session.lost_everyone() &&
+                           !(go_on >= 0 && session.held() && search.seconds() >= go_on)) {
+                        if (!session.held() && search.stand_still()) session.stand_still(); // (our own room: not at once)
                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    }
                     const End end = search.end();
+                    if (!session.lost_everyone()) { // (a player heard again: on as it was, listed again if the lobby doesn't answer us)
+                        const auto again = std::chrono::steady_clock::now();
+                        lobby_client->ping();
+                        while (!stop.stop_requested() && !lobby_client->heard_since(again) && std::chrono::steady_clock::now() - again < std::chrono::seconds(5))
+                            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                        if (!lobby_client->heard_since(again)) listed = false, dead = true;
+                        continue;
+                    }
                     if (end == End::back) {
+                        if (!session.held()) session.stand_still();
                         std::printf("net: the room is still there after %d s: going back in\n", search.seconds());
                         std::fflush(stdout);
-                        start_again(argc, argv);
+                        lobby_client = std::make_unique<net::LobbyClient>(); // (our own listing gone with it)
+                        start_again(argc, argv, lost.ours ? asker->code : std::string());
                     }
                     std::printf("net: %s after %d s: going on here\n",
-                                end == End::gone ? "the room is gone" : end == End::full ? "the room is full" : "going on without them",
+                                end == End::gone ? "the room is gone" : end == End::full ? "the room is full"
+                                : end == End::ours ? "the room is still ours" : "going on without them",
                                 search.seconds());
-                    if (end != End::none && asker->lobby) lobby_client = std::move(asker->lobby);
+                    if (lost.ours && lobby_client->heard_since(asked)) {
+                        std::printf("net: still on the lobby as %s\n", code.c_str());
+                    } else {
+                        dead = !(end != End::none && asker->lobby);
+                        if (!dead) lobby_client = std::move(asker->lobby);
+                        listed = false; // (listed, below)
+                    }
+                    std::fflush(stdout);
                     session.go_on();
                 }
                 if (!listed && session.hosting() && !session.held()) {
                     listed = true;
-                    const auto again = tools::list_again(lobby_client, session, build, "gamerun", url, 2, true, code);
+                    const auto again = tools::list_again(lobby_client, session, build, name, url, hosted ? static_cast<uint8_t>(seats) : 2, !hosted || open, code, dead && hosted);
+                    dead = false;
                     std::printf("net: on the lobby as %s (%s)\n", again ? again->c_str() : "nothing",
                                 again && *again == code ? "taken over" : "a new code");
+                    if (again) code = *again;
                     std::fflush(stdout);
                     net::Json m = net::Json::object();
                     m.set("t", "update"), m.set("taken", 1), m.set("started", true);

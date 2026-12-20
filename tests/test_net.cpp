@@ -759,6 +759,57 @@ TEST_CASE("net session: the host gone silent with another player still here: nev
     CHECK(!b.held());
 }
 
+// The room's own host, its last player gone (issue 52's other side). `how`: 0 silent: asked about, the game not held
+// until told to be; 1 a goodbye: nothing; 2 silent, and a player joins meanwhile: settled by itself.
+static void host_alone_case(int how) {
+    Seen host_seen, a_seen, b_seen;
+    Session host(host_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    auto a = std::make_unique<Session>(a_seen.callbacks(), 42);
+    GameInfo game{host.session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host.port()}, {}};
+    CHECK(a->join(game, "a"));
+    host.hold_when_alone(true), a->hold_when_alone(true);
+    for (int i = 0; i < 300 && host.ready_players() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    host.start(StartInfo{});
+    CHECK(a_seen.wait([&] { return a_seen.started; }));
+    for (uint64_t f = 1; f <= 50; ++f) {
+        host.local_input(f, {static_cast<uint8_t>(f), 0xFF, 0xFF, 0xFF});
+        a->local_input(f, {0x22, 0xFF, 0xFF, 0xFF});
+    }
+    CHECK(host_seen.wait([&] { return host_seen.inputs[1].size() >= 50; }));
+    CHECK(!host.lost_everyone());
+    if (how == 1) a->leave();
+    else a->vanish();
+    CHECK(host_seen.wait([&] { return host_seen.idle[1].has_value(); }, 8000));
+    for (int i = 0; i < 20 && !host.lost_everyone(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK_EQ(host.lost_everyone(), how != 1);
+    CHECK(!host.held());
+    CHECK(host.hosting());
+    if (how == 1) return;
+    CHECK(host.lost()->ours);
+    CHECK(host.lost()->who == "a");
+    CHECK(!host.lost()->several);
+    host.stand_still();
+    CHECK(host.held());
+    if (how == 2) {
+        Session b(b_seen.callbacks(), 42);
+        GameInfo running{host.session_id(), 42, "host", 2, 1, true, Address{0x7F000001u, host.port()}, {}};
+        CHECK(b.join(running, "b"));
+        for (int i = 0; i < 500 && host.lost_everyone(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(!host.lost_everyone());
+        CHECK(!host.held());
+        return;
+    }
+    host.go_on();
+    CHECK(!host.held());
+    CHECK(!host.lost_everyone());
+    for (uint64_t f = 51; f <= 80; ++f) host.local_input(f, {0x11, 0xFF, 0xFF, 0xFF});
+    CHECK(host_seen.wait([&] { return host_seen.inputs[1].size() >= 80; })); // (its cabinet idle, the game on)
+}
+TEST_CASE("net session: the host's only player gone silent: asked about, held only when told") { host_alone_case(0); }
+TEST_CASE("net session: the host's only player leaving with a goodbye: nothing asked") { host_alone_case(1); }
+TEST_CASE("net session: the host's only player gone silent, a player joining meanwhile: settled by itself") { host_alone_case(2); }
+
 // What the search for a lost room does with each answer (tools/room_return.hpp), the lobby and the host made up.
 TEST_CASE("room return: the lobby's and the host's answers, each to its end") {
     using R = tools::RoomReturn;
@@ -786,6 +837,32 @@ TEST_CASE("room return: the lobby's and the host's answers, each to its end") {
     CHECK(run({A::full, A::here}, {J::in}) == E::back);                             // (our old seat let go meanwhile)
     CHECK(run({A::here}, {J::full}) == E::full);
     CHECK(run({A::here}, {J::failed, J::in}) == E::back);
+    CHECK(run({A::ours}, {J::in}) == E::ours);                                      // (our own room, a player's line gone)
+    CHECK(run({A::no_lobby, A::ours}, {J::in}) == E::ours);
+    CHECK(run({A::here}, {J::unanswered}) == E::unanswered);
+    CHECK(run({A::here, A::ours}, {J::unanswered}) == E::ours);
+    { // (several lost: asked again a while, the others' next host listed meanwhile; never held while it's ours)
+        R::Steps s;
+        auto n = std::make_shared<std::atomic<int>>(0);
+        s.again = std::chrono::milliseconds(20), s.ours_for = std::chrono::milliseconds(5000);
+        s.ask = [n](const R::Stop&) { return ++*n < 5 ? A::ours : A::here; };
+        s.join = [](const R::Stop&, const std::function<void(R::Now)>&) { return J::in; };
+        R r(std::move(s));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(!r.stand_still());
+        for (int i = 0; i < 300 && r.end() == E::none; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(r.end() == E::back);
+        CHECK(r.stand_still());
+    }
+    { // (no answer: held after 2 s, not before)
+        R::Steps s;
+        s.ask = [](const R::Stop&) { return A::no_lobby; };
+        R r(std::move(s));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        CHECK(!r.stand_still());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        CHECK(r.stand_still());
+    }
     { // (given up: nothing decided, its thread let go at once)
         R::Steps s;
         s.ask = [](const R::Stop&) { return A::no_lobby; };

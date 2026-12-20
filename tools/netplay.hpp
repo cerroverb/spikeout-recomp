@@ -1101,6 +1101,7 @@ inline std::optional<std::string> lobby_offer(net::LobbyClient& lobby, net::Sess
     m.set("session", hex64(session.session_id())), m.set("port", static_cast<int>(session.port()));
     m.set("candidates", address_list(session.candidates()));
     if (!takeover.empty()) m.set("takeover", takeover);
+    m.set("key", hex64(session.room_key())); // (the lobby's alone: our own room listed again over another connection)
     lobby.send(m);
     const auto hosted = lobby.wait_for("hosted", 10000);
     if (!hosted || (*hosted)["t"].as_string() != "hosted") return std::nullopt;

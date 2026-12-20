@@ -375,8 +375,8 @@ choices):
   Space, a pad's A or Start, a raw stick's button, the mouse or a finger on
   it), goes on alone at any moment, under a new code.
 - Never held: the host's goodbye; anyone else still heard (the room goes on
-  at its next host, as above); a LAN game (no lobby to ask); a spectator;
-  the room's own host (its side of the same cut is still to do).
+  at its next host, as above); a LAN game (no lobby to ask); a spectator.
+  The room's own host: below.
 - While held no room is announced on the LAN and the host's spectators
   aren't taken over; both from go_on() on.
 - Also fixed: a lobby connection gone dead since the join left a new host's
@@ -388,6 +388,40 @@ choices):
   window, through the real lobby: SPIKEOUT_TEST_LINE's cut, counted from
   the program's first session now, SPIKEOUT_TEST_LOBBY_DOWN=FROM-TO,
   SPIKEOUT_TEST_LOST_HOLD=SECONDS, gamerun --net-go-on SECONDS).
+
+The host losing everyone (2026-12-20, the other side of the same cut; the
+owner's choices):
+- A host whose last players go silent can't tell their connection gone from
+  its own either. Mostly it is theirs, so its game goes on while the lobby
+  is asked (Session::Lost::ours, lost_everyone(); held() only once
+  RoomReturn::stand_still()):
+  - the room is still ours: on as it was, nothing shown; listed again under
+    its code where our connection to the lobby died meanwhile;
+  - no answer in 2 s: our internet is down; the game stands still, dimmed,
+    as above, asked again for as long as it takes, then as here;
+  - another machine hosts it now: into that room as a player, the old game
+    left once the room's has come; its host silent, or the room full, 10 s:
+    on here as the host;
+  - a player heard again, or one joining, meanwhile: on at once.
+- Several lost at once: asked again for 5 s, as the others' next host may
+  not be listed yet.
+- The lobby's `whose {session, key}`: the machines listing this session's
+  room, how long each has (`ago`), but for the asker's own. Asked by the
+  session, not the code: the old host's dead connection keeps the code on
+  the lobby, so the next host gets a new one. Only a listing made since the
+  loss counts (6 s of slack): a player who went on alone long before has the
+  same session, and isn't the room.
+- `host` with `takeover` and `key` (Session::room_key, random, told to the
+  lobby alone): a machine's own room over a new connection, from its dead one.
+- A lobby that doesn't know `whose` yet: on here, as before.
+- Never: while a spectator or anyone else is still heard; a goodbye; a LAN
+  game; arcade link.
+- Not covered: the host's lobby connection dying while its players stay (the
+  room drops off the list until the host changes).
+- Tests: unit tests, lobby/test, tools/room-return-tests.ps1 h2-h6 (gamerun)
+  and v2-v6 (the window hosting); -LocalLobby runs lobby/ on this PC
+  (SPIKEOUT_TEST_LOBBY=URL), SPIKEOUT_TEST_LOBBY_DEAD=1: a lobby connection
+  cut stays dead, the lobby not told.
 
 - Menus: entering a room puts its page straight over the main menu, made
   again (so "Your room" shows); leaving or closing makes it again too.

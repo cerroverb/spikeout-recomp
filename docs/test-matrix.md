@@ -139,7 +139,9 @@ Tests: direct-connect tests in docs/direct-connect.md (to be listed here with th
   it through its menu keys, both played by bots.
 - **tools/room-return-tests.ps1** (2026-12-19, issue 52): every other player lost at once with no goodbye (r1-r8 gamerun,
   w1-w7 the window; `-Modes e,o`): our internet gone and back, the host gone, silent or full, going on alone, a third
-  player never held. On the real lobby, private rooms.
+  player never held. On the real lobby, private rooms (`-LocalLobby`: lobby/ run on this PC). And the room's own host
+  losing everyone (2026-12-20; h2-h6 gamerun, v2-v6 the window): its internet gone for a short and a long while and for
+  good, only the way to the others gone, the player gone (never held: r1 too).
 - G9 is spectate leave without the spectator (net-cases g13 in E covers it); G19 is g20's join twin (g22j); G25 waits
   for the internet runs in December.
 

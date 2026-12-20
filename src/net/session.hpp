@@ -501,11 +501,19 @@ public:
     // up on the lobby: tools/room_return.hpp) the game is held: the frontend stops its frames while held(), and either
     // goes back to the room (another session, this one left) or calls go_on(), hosting the room from there as after
     // any host gone. Without it, or with anyone else still here: the host's change at once, as ever.
+    // And the room's own host, losing its last players the same way: it can't tell their connection gone from its own.
+    // Its game goes on while the frontend asks the lobby (lost(), not held()): stand_still() once the answer says its
+    // own was gone, or none comes; go_on() when the room is ours still. A player back meanwhile settles it by itself.
     struct Lost {
-        std::string who;      // the host's name
+        std::string who;      // the host's name (ours: the player's lost last)
         bool several = false; // others lost with it
+        bool ours = false;    // we hosted the room
     };
     void hold_when_alone(bool on);
+    bool lost_everyone() const { return lost_.load(std::memory_order_relaxed); } // (lost() has something; no lock)
+    void stand_still();
+    // A secret of this machine's, for the lobby alone: our room listed again over another connection (docs/netplay.md).
+    uint64_t room_key() const;
     bool held() const { return held_.load(std::memory_order_relaxed); } // (no lock: asked each frame)
     std::optional<Lost> lost() const;
     void go_on();
@@ -550,7 +558,7 @@ private:
     std::unique_ptr<Impl> impl_;
     std::string error_;
     std::atomic<bool> started_{false};
-    std::atomic<bool> held_{false};
+    std::atomic<bool> held_{false}, lost_{false};
 };
 
 } // namespace net

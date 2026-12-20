@@ -74,14 +74,21 @@ std::string LobbyClient::error() const {
 void LobbyClient::connect(const std::string& build, const std::string& name, const std::string& url, const std::string& kind) {
     if (thread_.joinable()) return;
     Json hello = Json::object();
+    // (tests: SPIKEOUT_TEST_LOBBY=URL, the window's too: a lobby run on this machine, lobby/'s `npm run dev`)
+    const char* test = std::getenv("SPIKEOUT_TEST_LOBBY");
     hello.set("t", "hello"), hello.set("build", build), hello.set("name", name), hello.set("version", SPIKEOUT_VERSION);
     if (!kind.empty()) hello.set("kind", kind);
-    thread_ = std::thread([this, url, h = hello.dump()] { run(url, h); });
+    thread_ = std::thread([this, url = test && *test ? std::string(test) : url, h = hello.dump()] { run(url, h); });
 }
 
 void LobbyClient::send(const Json& message) {
     std::lock_guard guard(lock_);
     out_.push_back(message.dump());
+}
+
+void LobbyClient::ping() {
+    std::lock_guard guard(lock_);
+    out_.push_back("ping");
 }
 
 std::optional<Json> LobbyClient::next(int ms) {
@@ -146,8 +153,11 @@ void LobbyClient::run(std::string url, std::string hello) {
     auto last_sent = std::chrono::steady_clock::now();
     std::string frame;
     std::vector<char> buffer(16384);
+    static const bool test_dead = std::getenv("SPIKEOUT_TEST_LOBBY_DEAD") != nullptr; // (tests: a connection cut never works again, the lobby not told)
+    bool dead = false;
     while (!stop_) {
-        if (test_down()) {
+        if (test_down() || dead) {
+            dead = test_dead;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
         }
@@ -181,6 +191,7 @@ void LobbyClient::run(std::string url, std::string hello) {
                 curl_easy_cleanup(c);
                 return fail("the lobby closed the connection");
             }
+            heard_ = std::chrono::steady_clock::now().time_since_epoch().count();
             frame.append(buffer.data(), got);
             if (!meta || meta->bytesleft > 0 || (meta->flags & CURLWS_CONT)) continue;
             if (meta->flags & CURLWS_TEXT) {

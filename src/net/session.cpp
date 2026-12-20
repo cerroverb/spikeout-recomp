@@ -2789,6 +2789,7 @@ struct Session::Impl {
         // (net-cases g16o, 2026-12-02: open from 5031, dropped "from 5063", made to 5055))
         const Seat& was = cabinets[s];
         if (parting_end[s] && was.open && !was.until && was.from <= frame) frame = was.from;
+        const bool was_ours = started && is_host && host_seat == my_seat;
         peers[s].connected = false, peers[s].dropped = true;
         events::add(events::Kind::idle, 0xFF, s, frame);
         drops[s].suspected = true;
@@ -2840,15 +2841,9 @@ struct Session::Impl {
                     // Silent, and nobody else left here: our own connection as likely as the host's (issue 52). The game
                     // stands still (Session::held) while the frontend asks the lobby whether the room goes on without
                     // us; until then no room of ours is announced, nor its spectators taken from it.
-                    Session::Lost l;
-                    l.who = gone_name[s].empty() ? "seat " + std::to_string(s + 1) : gone_name[s];
-                    for (uint8_t o = 0; o < seats; ++o)
-                        if (o != s && o != my_seat &&
-                            ((peers[o].present && !peers[o].dropped && !said_bye[o]) ||
-                             (lost_at[o] != Clock::time_point{} && Clock::now() - lost_at[o] < std::chrono::seconds(5))))
-                            l.several = true;
+                    const Session::Lost l = lost_with(s);
                     lost_all = l;
-                    owner.held_ = true;
+                    owner.lost_ = true, owner.held_ = true;
                     log("lost the connection to " + (l.several ? std::string("everyone in the room") : l.who) +
                         ": the game stands still while the room is looked for");
                 } else {
@@ -2860,6 +2855,34 @@ struct Session::Impl {
                     " hosts the room now");
             }
         }
+        // Our own room's last player gone silent: theirs or ours, the lobby asked (Session::lost), the game going on.
+        if (was_ours && silent && hold_alone && !lost_all && nobody_else() && !watcher_heard()) {
+            Session::Lost l = lost_with(s);
+            l.ours = true;
+            lost_all = l;
+            owner.lost_ = true;
+            log("lost the connection to " + (l.several ? std::string("everyone in the room") : l.who) +
+                ": the lobby asked whether the room goes on without us");
+        }
+    }
+
+    // Who went as seat `s` did, the last one heard (Session::Lost).
+    Session::Lost lost_with(uint8_t s) const {
+        Session::Lost l;
+        l.who = gone_name[s].empty() ? "seat " + std::to_string(s + 1) : gone_name[s];
+        for (uint8_t o = 0; o < seats; ++o)
+            if (o != s && o != my_seat &&
+                ((peers[o].present && !peers[o].dropped && !said_bye[o]) ||
+                 (lost_at[o] != Clock::time_point{} && Clock::now() - lost_at[o] < std::chrono::seconds(5))))
+                l.several = true;
+        return l;
+    }
+
+    // (a spectator heard just now: our own connection works)
+    bool watcher_heard() const {
+        for (const Watcher& w : watchers)
+            if (w.present && Clock::now() - w.heard < std::chrono::seconds(2)) return true;
+        return false;
     }
 
     // (no other player heard from: none present but those going silent too)
@@ -3132,6 +3155,10 @@ struct Session::Impl {
             // (now the download of the simulated line, src/net/test_line.hpp, its speed and queue too)
             while (auto d = socket.receive()) {
                 ++datagrams_in, ++read;
+                if (test_line.deaf_to > 0) { // (tests: this machine's internet gone, TestLine::deaf_from)
+                    const double t = std::chrono::duration<double>(Clock::now() - cuts_from).count();
+                    if (t >= test_line.deaf_from && t < test_line.deaf_to) continue;
+                }
                 traffic::received.fetch_add(d->data.size() + 28, std::memory_order_relaxed);
                 if (line_down.any()) {
                     if (const auto due = line_down.pass(d->data.size(), Clock::now())) held_in.push_back({*due, std::move(*d)});
@@ -3150,6 +3177,11 @@ struct Session::Impl {
                     std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - read_from).count()) + " ms");
             const auto now = Clock::now();
             send_held(now); // (tests: SPIKEOUT_TEST_LATENCY's, due)
+            if (lost_all && lost_all->ours && (!nobody_else() || watcher_heard())) { // (someone back: the room goes on as it was)
+                lost_all.reset();
+                owner.lost_ = false, owner.held_ = false;
+                log("heard from the room again: it goes on here");
+            }
             if (is_host && !leaving && !lost_all && now - last_beacon > kBeaconEvery) beacon(now);
             if (joining && my_seat == kNoSeat && my_watch == kNoSeat && !leaving && now - last_join > kJoinRetry) {
                 last_join = now; // (to every address the host may be at: the first to answer is where it is)
@@ -3286,6 +3318,7 @@ struct Session::Impl {
     // again isn't taken for another player). One a session, not a process:
     // tests run several players in one.
     uint64_t player_id() { return my_player; }
+    const uint64_t room_key = uint64_t{std::random_device{}()} << 32 ^ std::random_device{}(); // (Session::room_key)
     const uint64_t my_player = std::random_device{}() * 0x9E3779B97F4A7C15ull ^ std::random_device{}() ^
                             static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
 
@@ -3474,11 +3507,20 @@ void Session::go_on() {
     Impl& m = *impl_;
     std::lock_guard guard(m.lock);
     if (!m.lost_all) return;
+    const bool ours = m.lost_all->ours;
     m.lost_all.reset();
-    m.adopt_watchers();
-    m.log("going on without them: this machine hosts the room now (port " + std::to_string(m.socket.port()) + ")");
-    held_ = false;
+    if (!ours) m.adopt_watchers();
+    m.log(std::string("going on without them: this machine ") + (ours ? "still hosts" : "hosts") + " the room" + (ours ? "" : " now") +
+          " (port " + std::to_string(m.socket.port()) + ")");
+    lost_ = false, held_ = false;
 }
+
+void Session::stand_still() {
+    std::lock_guard guard(impl_->lock);
+    if (impl_->lost_all) held_ = true;
+}
+
+uint64_t Session::room_key() const { return impl_->room_key; }
 
 std::string Session::refused() const {
     std::lock_guard guard(impl_->lock);

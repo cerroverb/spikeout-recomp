@@ -6,6 +6,8 @@
 //     there untouched; gamerun: itself started again);
 //   - it isn't, or its host doesn't answer: the game goes on here, this machine its host, as after any host gone;
 //   - no lobby: this computer's internet is down; asked again until it's back, or the player goes on alone.
+// The room's own host asks the same when its last players go silent (Session::Lost::ours): its game goes on meanwhile,
+// and stands still only once stand_still() (no answer in 2 s, or another machine hosts the room now, to go into).
 // Shared by the window and gamerun. Here: what is done with each answer; the lobby and the session: tools/room_rejoin.hpp.
 #pragma once
 
@@ -25,15 +27,16 @@ public:
     using Clock = std::chrono::steady_clock;
     using Ms = std::chrono::milliseconds;
     using Stop = std::atomic<bool>;
-    enum class Now { asking, no_internet, found, not_answering, full }; // (for the screen)
-    enum class End { none, back, gone, unanswered, full };              // (back: in the room again, or it's there to go into)
-    enum class Ask { here, full, gone, no_lobby };
+    enum class Now { asking, no_internet, found, not_answering, full, ours }; // (for the screen)
+    enum class End { none, back, gone, unanswered, full, ours };              // (back: in the room again, or it's there to go into)
+    enum class Ask { here, full, gone, no_lobby, ours };                      // (ours: our own room, nobody else its host)
     enum class Join { in, unanswered, full, failed };
     struct Steps {
         std::function<Ask(const Stop&)> ask;
         std::function<Join(const Stop&, const std::function<void(Now)>&)> join; // (none: finding the room is the end)
         Ms again{2000};      // between two asks
         Ms full_for{10000};  // a room full (the host may not have let our own seat go yet): asked again this long
+        Ms ours_for{0};      // our own room: asked again until this long after the loss (the others' next host not listed yet)
     };
 
     explicit RoomReturn(Steps steps) : steps_(std::move(steps)), since_(Clock::now()), thread_([this] { run(); }) {}
@@ -47,6 +50,13 @@ public:
     Now now() const { return now_; }
     End end() const { return end_; } // (none: still at it; once set, the thread touches nothing more)
     int seconds() const { return static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - since_).count()); }
+    // Our own room's search: whether the game is to stand still for it (a lone player's connection gone, the lobby says
+    // so within a second: never).
+    bool stand_still() const {
+        const Now n = now_;
+        if (n == Now::ours) return false;
+        return (n != Now::asking && n != Now::no_internet) || Clock::now() - since_ >= Ms(2000);
+    }
     void cancel() { stop_ = true; } // (no wait: the thread ends soon)
 
     static void sleep(const Stop& stop, Ms ms) {
@@ -68,6 +78,13 @@ private:
                 unanswered = false;
                 now_ = Now::no_internet;
                 sleep(stop_, steps_.again);
+                continue;
+            }
+            if (a == Ask::ours) {
+                now_ = Now::ours;
+                if (Clock::now() - since_ >= steps_.ours_for) return finish(End::ours);
+                unanswered = false;
+                sleep(stop_, std::min(steps_.again, Ms(1000)));
                 continue;
             }
             if (unanswered) return finish(End::unanswered); // (the lobby answers us, the host doesn't)
