@@ -495,7 +495,10 @@ static void route_lost_case(bool both_ways) {
     const auto said_it = [&](const std::string& what) {
         return std::any_of(said.begin(), said.end(), [&](const std::string& s) { return s.find(what) != std::string::npos; });
     };
-    CHECK(said_it("its route moved from 127.0.0.1:" + std::to_string(host.port())));
+    // (dead both ways, both look for another at once: the first to move is followed by the other, which then says no move
+    // of its own; either's will do. macOS's CI failed now and then on the guest's alone, 2026-12-18 to 21)
+    CHECK(said_it("its route moved from 127.0.0.1:" + std::to_string(host.port())) ||
+          (both_ways && said_it("its route moved from 127.0.0.1:" + std::to_string(guest.port()))));
 }
 
 TEST_CASE("net session: a way gone dead in play, another of the player's addresses tested and taken") {
