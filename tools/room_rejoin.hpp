@@ -4,9 +4,11 @@
 
 #include "net/lobby.hpp"
 #include "net/session.hpp"
+#include "listing_check.hpp"
 #include "netplay.hpp"
 #include "room_return.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -126,5 +128,78 @@ inline std::optional<std::string> list_again(std::unique_ptr<net::LobbyClient>& 
     if (!lobby_hello(*lobby, build, name, url)) return std::nullopt;
     return lobby_offer(*lobby, session, name, seats, listed, code);
 }
+
+// The host's entry on the lobby kept while its players stay (ListingCheck): the connection gone, another made beside it on
+// a thread of its own and the room listed there under its code; only then put in the old one's place. The game waits for
+// nothing, and the old connection stays the caller's meanwhile. Used from one thread.
+class ListingKeeper {
+public:
+    struct Room {
+        uint64_t build = 0;
+        std::string name, url, code;
+        uint8_t seats = 2;
+        bool listed = false;
+    };
+    ~ListingKeeper() { drop(); }
+    // Each turn. The room's code once it has been listed again (`lobby` is the new connection then: what's in the room to
+    // be told again). `may_start`: false while the room itself is being looked for or listed some other way.
+    std::optional<std::string> keep(std::unique_ptr<net::LobbyClient>& lobby, net::Session& session, const Room& room, bool may_start) {
+        const auto now = ListingCheck::Clock::now();
+        if (job_) {
+            if (!job_->done) return std::nullopt;
+            job_->thread.join();
+            const auto job = std::move(job_);
+            const bool ok = !job->code.empty();
+            check_.tried(ok, now);
+            if (!ok) {
+                std::printf("net: the room not listed again (no answer): tried again later\n");
+                return std::nullopt;
+            }
+            lobby = std::move(job->lobby);
+            std::printf("net: the room listed again as %s (%s)\n", job->code.c_str(), job->code == room.code ? "its code" : "a new code");
+            return job->code;
+        }
+        if (!may_start || !check_.gone(*lobby, now)) return std::nullopt;
+        std::printf("net: the lobby's connection is gone, the game goes on: the room listed again over another\n");
+        job_ = std::make_unique<Job>();
+        job_->thread = std::thread([j = job_.get(), &session, room] {
+            run(*j, session, room);
+            j->done = true;
+        });
+        return std::nullopt;
+    }
+    // Given up (the room left, or listed some other way): back at once.
+    void drop() {
+        if (job_) {
+            job_->stop = true;
+            job_->thread.join();
+            job_.reset();
+        }
+        check_.reset();
+    }
+
+private:
+    struct Job {
+        std::thread thread;
+        std::atomic<bool> stop{false}, done{false};
+        std::unique_ptr<net::LobbyClient> lobby;
+        std::string code;
+    };
+    static std::optional<net::Json> answer(Job& j, const char* type) {
+        const auto until = ListingCheck::Clock::now() + std::chrono::seconds(10);
+        while (!j.stop && ListingCheck::Clock::now() < until && !j.lobby->failed())
+            if (auto m = j.lobby->wait_for(type, 20)) return (*m)["t"].as_string() == type ? m : std::nullopt;
+        return std::nullopt;
+    }
+    static void run(Job& j, net::Session& session, const Room& room) {
+        j.lobby = std::make_unique<net::LobbyClient>();
+        j.lobby->connect(hex64(room.build), room.name, room.url);
+        if (!answer(j, "welcome")) return;
+        j.lobby->send(offer_message(session, room.name, room.seats, room.listed, room.code));
+        if (const auto hosted = answer(j, "hosted")) j.code = (*hosted)["code"].as_string();
+    }
+    ListingCheck check_;
+    std::unique_ptr<Job> job_;
+};
 
 } // namespace tools

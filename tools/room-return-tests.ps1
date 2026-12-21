@@ -12,6 +12,7 @@
 #   w4      the host listed but silent for good: given up after ~10 s, the game goes on here (gamerun only looks whether
 #           the room is there)
 #   r5/w5   our internet gone for good, the player goes on alone (gamerun --net-go-on; the window's button held 2 s)
+#   w6      as w5, our internet back later: told that nobody can join yet, then listed, the code told
 #   r6      three players, one cut off 12 s: the other two play on, never held; the third comes back
 #   w7      the room full meanwhile (another player in our seat): ours goes on here (a gamerun host tells the lobby of no
 #           seat taken, so its own refusal says it)
@@ -42,6 +43,9 @@ $cases = [ordered]@{
     'h4' = @{ hostcut = @(40, 9999); hostdown = @(40, 9999); hostopts = @('--net-go-on', '6'); killplayer = 32; hostwant = @('the game stands still', 'going on without them', 'the game goes on from frame'); hostheld = $true }
     'h5' = @{ hostcut = @(44, 9999); third = 10; frames = 8000; hostwant = @('the room is still there', 'in progress'); hostheld = $true; want = @('hosts the room now', 'joined, seat 1') }
     'h6' = @{ killplayer = 30; hostwant = @('the lobby asked whether', 'the room is still ours', 'still on the lobby as'); hostnever = @('the game stands still') }
+    'h7' = @{ hostlobby = @(30, 40); hostdead = $true; third = 85; frames = 8000; hostwant = @('the game goes on: the room listed again', 'listed again as \w+ \(its code\)', 'joined, seat 3'); hostnever = @('the game stands still', 'the lobby asked whether') }
+    'h8' = @{ hostlobby = @(30, 75); hostdead = $true; third = 115; frames = 10000; hostwant = @('not listed again \(no answer\)', 'listed again as \w+ \(its code\)', 'joined, seat 3'); hostnever = @('the game stands still', 'the lobby asked whether') }
+    'v7' = @{ wh = $true; hostlobby = @(34, 44); hostdead = $true; third = 85; frames = 8000; hostwant = @('the game goes on: the room listed again', 'listed again as \w+ \(its code\)', 'joined, seat 3'); hostnever = @('the game stands still', 'lost screen', 'the lobby asked whether') }
     'v2' = @{ wh = $true; hostcut = @(40, 52); hostdown = @(40, 52); hostwant = @('lost screen: .*internet connection seems to be down', 'the game goes on from frame|heard from the room again', 'net: the room on the lobby: \w{6}$'); hostheld = $true; want = @('every other player lost'); back = $true }
     'v3' = @{ wh = $true; hostcut = @(48, 88); hostdown = @(48, 88); third = 10; frames = 8000; hostwant = @('lost screen: .*internet connection seems to be down', 'net: back in the room', 'notice: BACK IN THE ROOM'); hostheld = $true; want = @('hosts the room now', 'joined, seat 1') }
     'v5' = @{ wh = $true; hostcut = @(48, 58); third = 10; frames = 8000; hostwant = @('net: back in the room', 'notice: BACK IN THE ROOM'); hostheld = $true; want = @('hosts the room now', 'joined, seat 1') }
@@ -56,7 +60,8 @@ $cases = [ordered]@{
     'w2' = @{ w = $true; cut = @(40, 48); want = @('every other player lost', 'lost screen: .*The room is still there', 'net: back in the room', 'notice: BACK IN THE ROOM'); back = $true }
     'w3' = @{ w = $true; killhost = 40; want = @('every other player lost', 'the room is gone', 'the game goes on from frame', 'notice: THE ROOM IS GONE: YOU HOST IT NOW, CODE') }
     'w4' = @{ w = $true; hostcut = @(48, 9999); want = @('every other player lost', "the room's host doesn't answer", 'the game goes on from frame') }
-    'w5' = @{ w = $true; cut = @(40, 9999); lobbydown = @(40, 9999); env = @{ SPIKEOUT_TEST_LOST_HOLD = '4' }; want = @('every other player lost', "the player's choice", 'the game goes on from frame', 'notice: PLAYING WITHOUT') }
+    'w5' = @{ w = $true; cut = @(40, 9999); lobbydown = @(40, 9999); env = @{ SPIKEOUT_TEST_LOST_HOLD = '4' }; want = @('every other player lost', "the player's choice", 'the game goes on from frame', "lost screen: held: You're offline", "notice: PLAYING WITHOUT .*: YOU'RE OFFLINE") }
+    'w6' = @{ w = $true; cut = @(40, 75); lobbydown = @(40, 75); frames = 9000; env = @{ SPIKEOUT_TEST_LOST_HOLD = '4' }; want = @("the player's choice", 'the game goes on from frame', "notice: PLAYING WITHOUT .*: YOU'RE OFFLINE", 'listed again as \w+', 'notice: YOU ARE BACK ONLINE: OTHERS CAN JOIN YOU WITH CODE') }
     'w7' = @{ w = $true; cut = @(40, 64); lobbydown = @(40, 64); seats = 2; late = 56; want = @('every other player lost', 'lost screen: .*The room is full', 'the room is full after', 'the game goes on from frame', 'notice: PLAYING WITHOUT') }
 }
 $failed = @()
@@ -94,6 +99,7 @@ foreach ($case in $cases.Keys) {
         $hostenv = @{}
         if ($c.hostcut) { $hostenv.SPIKEOUT_TEST_LINE = "cut=0@$($c.hostcut[0])-$($c.hostcut[1])" }
         if ($c.hostdown) { $hostenv.SPIKEOUT_TEST_LINE += ",deaf=$($c.hostdown[0])-$($c.hostdown[1])"; $hostenv.SPIKEOUT_TEST_LOBBY_DOWN = "$($c.hostdown[0])-$($c.hostdown[1])"; $hostenv.SPIKEOUT_TEST_LOBBY_DEAD = '1' }
+        if ($c.hostlobby) { $hostenv.SPIKEOUT_TEST_LOBBY_DOWN = "$($c.hostlobby[0])-$($c.hostlobby[1])"; $hostenv.SPIKEOUT_TEST_LOBBY_DEAD = '1' }
         $t0 = Get-Date
         if ($c.wh) {
             $d = "$out\$tag-window"
@@ -135,7 +141,7 @@ check_updates = 0" | Set-Content "$d\settings.ini"
             $env1.SPIKEOUT_TEST_JOIN = $code
             $env1.SPIKEOUT_TEST_BOT = '502'
             foreach ($k in $env1.Keys) { Set-Item "Env:$k" $env1[$k] }
-            $player = Start-Process "$d\spikeout.exe" -ArgumentList @($roms, '--frames', "$Frames") -WorkingDirectory $d `
+            $player = Start-Process "$d\spikeout.exe" -ArgumentList @($roms, '--frames', "$n") -WorkingDirectory $d `
                 -RedirectStandardOutput "$out\$tag-player.txt" -RedirectStandardError "$out\$tag-player.err" -PassThru
             foreach ($k in $env1.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
         } else {

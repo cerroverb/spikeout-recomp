@@ -272,6 +272,35 @@ test("a game in progress whose host goes: a player of it takes it over under its
 	for (const p of [stranger, bo, guest]) p.close();
 });
 
+test("a waiting room whose host's connection closed: listed again under its code; never another room's", async () => {
+	const ann = await player();
+	ann.send({ t: "hello", build: "waits", name: "Ann" });
+	await ann.next("welcome");
+	ann.send({ t: "host", name: "Ann", seats: 3, public: true, session: "w41t", key: "annkey", port: 1, candidates: [] });
+	const { code } = await ann.next("hosted");
+
+	const bo = await player(); // (the code in use: a new one)
+	bo.send({ t: "hello", build: "waits", name: "Bo" });
+	await bo.next("welcome");
+	bo.send({ t: "host", name: "Bo", seats: 2, session: "b0", key: "bokey", takeover: code, port: 1, candidates: [] });
+	assert.notEqual((await bo.next("hosted")).code, code);
+	bo.close();
+
+	ann.close();
+	await new Promise((r) => setTimeout(r, 300));
+	const again = await player();
+	again.send({ t: "hello", build: "waits", name: "Ann" });
+	await again.next("welcome");
+	again.send({ t: "host", name: "Ann", seats: 3, public: true, session: "w41t", key: "annkey", takeover: code, port: 1, candidates: [] });
+	assert.equal((await again.next("hosted")).code, code);
+	const guest = await player();
+	guest.send({ t: "hello", build: "waits", name: "Ed" });
+	await guest.next("welcome");
+	guest.send({ t: "join", code, port: 1, candidates: [] });
+	assert.equal((await guest.next("joining")).session, "w41t");
+	for (const p of [again, guest]) p.close();
+});
+
 // Reports sent by the game itself (src/index.js): numbers as JSON, problem bundles only locked, the owner's list behind a
 // key, and each address's day limited.
 const BASE = `http://127.0.0.1:${PORT}`;

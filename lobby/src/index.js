@@ -369,6 +369,11 @@ export class Lobby extends DurableObject {
 						!this.players().some((p) => p.a.game && p.a.game.code === code)) {
 						Object.assign(a.game, { code, name: was.name, seats: was.seats, public: was.public, created: was.created });
 						await this.ctx.storage.delete(`room:${code}`);
+					} else if (!mine && a.game.key && session && code.length === CODE_LENGTH && [...code].every((c) => CODE_LETTERS.includes(c)) &&
+						!(was && was.until > Date.now()) && !this.players().some((p) => p.a.game && p.a.game.code === code)) {
+						// (a waiting room's connection closed, or every connection as the lobby was updated: nothing remembered;
+						// its host back with the code its players know, if nobody has it)
+						a.game.code = code;
 					}
 				}
 				ws.serializeAttachment(a);

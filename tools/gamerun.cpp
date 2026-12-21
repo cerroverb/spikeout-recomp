@@ -5661,8 +5661,18 @@ int main(int argc_given, char** argv_given) {
         // its button; -1: never)
         relist = std::jthread([&lobby_client, &session = netplay->session(), code = hosted_code.empty() ? o.net_join : hosted_code, build = net_build,
                                url = o.lobby_url, hosted = !hosted_code.empty(), name = hosted_code.empty() ? std::string("gamerun") : o.net_host,
-                               open = !o.net_private, seats = o.net_seats, go_on = o.net_go_on, argc, argv](std::stop_token stop) mutable {
+                               open = !o.net_private, go_on = o.net_go_on, argc, argv](std::stop_token stop) mutable {
             bool listed = hosted, dead = false; // (dead: our connection to the lobby known gone)
+            tools::ListingKeeper keeper;
+            // (the room's seats, as the window lists them: also a room taken over)
+            auto all_seats = [&] { return static_cast<uint8_t>(session.players().size()); };
+            auto tell = [&] { // (the lobby: who's in)
+                int taken = 0;
+                for (const std::string& n : session.players()) taken += !n.empty();
+                net::Json m = net::Json::object();
+                m.set("t", "update"), m.set("taken", std::max(1, taken)), m.set("started", true);
+                lobby_client->send(m);
+            };
             while (!stop.stop_requested()) {
                 // Every other player lost at once (issue 52): the room looked for with the window's own code
                 // (tools/room_return.hpp). Where it's there, the window joins with another session beside the old game;
@@ -5718,15 +5728,22 @@ int main(int argc_given, char** argv_given) {
                 }
                 if (!listed && session.hosting() && !session.held()) {
                     listed = true;
-                    const auto again = tools::list_again(lobby_client, session, build, name, url, hosted ? static_cast<uint8_t>(seats) : 2, !hosted || open, code, dead && hosted);
+                    keeper.drop();
+                    const auto again = tools::list_again(lobby_client, session, build, name, url, all_seats(), !hosted || open, code, dead && hosted);
                     dead = false;
                     std::printf("net: on the lobby as %s (%s)\n", again ? again->c_str() : "nothing",
                                 again && *again == code ? "taken over" : "a new code");
                     if (again) code = *again;
                     std::fflush(stdout);
-                    net::Json m = net::Json::object();
-                    m.set("t", "update"), m.set("taken", 1), m.set("started", true);
-                    lobby_client->send(m);
+                    tell();
+                }
+                if (listed && session.hosting()) { // (the lobby's connection gone, the players here: as the window)
+                    const tools::ListingKeeper::Room room{build, name, url, code, all_seats(), !hosted || open};
+                    if (const auto again = keeper.keep(lobby_client, session, room, !session.lost_everyone() && !session.held())) {
+                        code = *again;
+                        std::fflush(stdout);
+                        tell();
+                    }
                 }
                 if (listed) tools::lobby_pump(*lobby_client, session);
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));

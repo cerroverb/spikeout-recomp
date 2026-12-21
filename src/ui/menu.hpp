@@ -108,7 +108,9 @@ struct NetPills {
 // The screen over the held game when every other player was lost at once (net::Session::held): a title, what's being
 // done about it, and a button held down to go on without them (`held`: how full, 0-1); an empty title: none.
 struct LostScreen {
-    std::string title, line, button, hold, help;
+    std::string title, line;
+    std::string key, button; // (the button: "Hold KEY BUTTON", the key drawn as a cap)
+    std::string note;        // (what pressing it means: shown only while it's held)
     float held = 0;
 };
 

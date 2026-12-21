@@ -7,6 +7,7 @@
 #include "net/session.hpp"
 #include "net/stun.hpp"
 #include "net/update.hpp"
+#include "../tools/listing_check.hpp"
 #include "../tools/room_return.hpp"
 
 #include <atomic>
@@ -1038,6 +1039,48 @@ TEST_CASE("net lists: an arcade link room's host removes a player, someone else 
     // (the others reach the new player: a link measured to it, not pings going on to the one removed)
     CHECK(wait([&] { return a.view().links[a.view().my_seat][seat].one_way_ms >= 0; }));
     CHECK(!host.view().started);
+}
+
+TEST_CASE("net lobby: the room listed again once its connection is gone, not before") {
+    using Check = tools::ListingCheck;
+    using std::chrono::seconds;
+    struct Lobby {
+        bool down = false, alive = true;
+        int pings = 0;
+        Check::Clock::time_point heard{};
+        bool failed() const { return down; }
+        void ping() { ++pings; }
+        bool heard_since(Check::Clock::time_point t) const { return heard >= t; }
+    } lobby;
+    Check check;
+    const auto t0 = Check::Clock::now();
+    int s = 0;
+    auto second = [&] {
+        const auto now = t0 + seconds(++s);
+        const int before = lobby.pings;
+        const bool gone = check.gone(lobby, now);
+        if (lobby.alive && lobby.pings > before) lobby.heard = now;
+        return gone;
+    };
+    for (int i = 0; i < 600; ++i) CHECK(!second()); // (answering: never)
+    CHECK(lobby.pings >= 30 && lobby.pings <= 41);
+    lobby.alive = false; // (dead, nobody told)
+    int took = 0;
+    while (!second() && took < 100) ++took;
+    CHECK(took <= 27);
+    // (no answer from the new one: again later, each time longer, a minute at most)
+    for (const int wait : {10, 20, 40, 60, 60}) {
+        check.tried(false, t0 + seconds(s));
+        for (int i = 1; i < wait; ++i) CHECK(!second());
+        CHECK(second());
+    }
+    check.tried(true, t0 + seconds(s));
+    lobby.alive = true;
+    for (int i = 0; i < 100; ++i) CHECK(!second());
+    // (closed: a few seconds later, the players gone with it noticed first)
+    lobby.down = true;
+    for (int i = 0; i < 5; ++i) CHECK(!second());
+    CHECK(second());
 }
 
 TEST_CASE("net update: versions compared as the releases' tags, the newest newer release found in GitHub's list") {

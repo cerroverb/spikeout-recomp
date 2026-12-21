@@ -2780,6 +2780,7 @@ struct NetGame {
     std::unique_ptr<tools::NetPlay> play;
     std::unique_ptr<net::LobbyClient> lobby = std::make_unique<net::LobbyClient>(); // (another once its connection is gone)
     std::thread worker;
+    tools::ListingKeeper keeper; // (hosting on the internet: the room's entry on the lobby)
     bool host = false, internet = false, running = false;
     bool spectator = false; // (watching it: Session::watch)
     std::size_t listed_taken = 1; // (the host, on the internet: the players the lobby last heard of)
@@ -2801,6 +2802,7 @@ struct NetGame {
         });
     }
     ~NetGame() {
+        keeper.drop(); // (its thread uses the session)
         if (worker.joinable()) worker.join();
         play.reset(); // (its thread first: it calls back into the table and the status)
     }
@@ -4036,6 +4038,7 @@ int main(int argc, char** argv) {
     std::optional<std::chrono::steady_clock::time_point> listing_asked; // (our own room, someone back in it: whether the lobby still hears us)
     uint64_t hold_source = 0;
     std::chrono::steady_clock::time_point hold_from{};
+    std::string hold_key = "ENTER"; // (the lost screen's button as the keys or the pad pressed last have it)
     bool say_back = false; // (back in the room: said once caught up)
     bool join_shown = false; // (a game joined in progress: the room page closed once for the joining screen)
     // Save states' safeguards (F9 / F10 below): F10's first press arms it a few seconds; after a load, F9 goes back to
@@ -6987,6 +6990,11 @@ int main(int argc, char** argv) {
                     }
             }
 #ifdef SPIKEOUT_GPU
+            if (e.type == SDL_EVENT_KEY_DOWN) hold_key = "ENTER";
+            else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                hold_key = pad_input_name(SDL_GAMEPAD_BUTTON_SOUTH + 1, SDL_GetGamepadFromID(e.gbutton.which));
+                for (char& c : hold_key) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            } else if (e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN && !SDL_IsGamepad(e.jbutton.which)) hold_key = "ANY BUTTON";
             // (the Controls page open: what each controller sends, as it changes, in the log: the controller's own
             // buttons, hat and axes, and SDL's pad buttons and axes made from them. A report then shows where a direction
             // comes out turned round (issues 19 and 21: a stick's directions reversed). Nothing logged in play)
@@ -7763,6 +7771,7 @@ int main(int argc, char** argv) {
         // or its own again after its connection was gone.
         auto list_room = [&](NetGame* g, bool dead = false) {
             g->ready = false; // (the listing below waits for this)
+            g->keeper.drop();
             if (g->worker.joinable()) g->worker.join();
             g->worker = std::thread([g, build, &shared, dead, name = player_name(settings)] {
                 std::string code;
@@ -7781,7 +7790,7 @@ int main(int argc, char** argv) {
                     else if (!g->alone_from.empty()) // (lost, not left: what became of it, and how others find us)
                         said = g->room_gone && again ? "THE ROOM IS GONE: YOU HOST IT NOW, CODE " + *again
                                : again ? "PLAYING WITHOUT " + g->alone_from + ": OTHERS CAN JOIN YOU WITH CODE " + *again
-                                       : "PLAYING WITHOUT " + g->alone_from;
+                                       : "PLAYING WITHOUT " + g->alone_from + ": YOU'RE OFFLINE, NOBODY CAN JOIN YET";
                     g->alone_from.clear(), g->back_online = false;
                 }
                 if (!said.empty()) shared.say(said, 8);
@@ -7883,6 +7892,21 @@ int main(int argc, char** argv) {
         }
         lap("reports, updates, rooms, watchdog, delay");
         if (netgame) {
+            if (netgame->host && netgame->internet && netgame->ready && !netgame->failed) { // (the lobby's connection gone, its players here)
+                tools::ListingKeeper::Room room{build, player_name(settings), net::kLobbyUrl, {}, static_cast<uint8_t>(netgame->session().players().size()), netgame->listed};
+                {
+                    std::lock_guard guard(netgame->lock);
+                    room.code = netgame->code;
+                }
+                if (const auto code = netgame->keeper.keep(netgame->lobby, netgame->session(), room, !lost_now && !going_back && !listing_asked)) {
+                    netgame->listed_taken = 0; // (the lobby told who's in, below)
+                    if (*code != room.code) {
+                        std::lock_guard guard(netgame->lock);
+                        netgame->code = *code;
+                        shared.say((room.code.empty() ? "YOU ARE BACK ONLINE: OTHERS CAN JOIN YOU WITH CODE " : "THE ROOM'S CODE IS NOW ") + *code, 8);
+                    }
+                }
+            }
             if (netgame->host && netgame->internet && netgame->ready) { // (a game in progress too: players join it)
                 tools::lobby_pump(*netgame->lobby, netgame->session());
                 std::size_t taken = 0;
@@ -8047,13 +8071,29 @@ int main(int argc, char** argv) {
                 case Now::not_answering: lost.line = "The room is still listed, but its host isn't answering... " + secs; break;
                 case Now::full: lost.line = "The room is full. Trying again... " + secs; break;
                 }
-                lost.button = lost_by.several ? "Continue without them" : "Continue without " + who;
-                lost.hold = "Hold Enter, A or Start, or the button, for 2 seconds";
-                if (lost_by.ours) lost.help = "Stop trying and play on from here, still hosting your room.";
-                else lost.help = "Stop trying and play on from here. " + (lost_by.several ? std::string("The others' game") : who + "'s game") +
-                            " goes on separately. To play together again, join room " + way_back->asker.code +
-                            " from the menu; you will then lose what you played here.";
-                if (hold_source) lost.held = std::chrono::duration<float>(now - hold_from).count() / std::chrono::duration<float>(kHoldToGoOn).count();
+                lost.key = hold_key, lost.button = lost_by.several ? "to continue without them" : "to continue without " + who;
+                if (hold_source) { // (what it means, by the lobby's last answer: no room promised that isn't known to be there)
+                    lost.held = std::chrono::duration<float>(now - hold_from).count() / std::chrono::duration<float>(kHoldToGoOn).count();
+                    const Now n = going_back->now();
+                    const std::string offline = n == Now::no_internet ? "You're offline: nobody can join you until your internet is back. " : "";
+                    if (lost_by.ours) {
+                        lost.note = offline + (n == Now::asking || n == Now::ours || n == Now::no_internet
+                                                   ? "You keep hosting your room."
+                                                   : "The others play on without you. You keep hosting a room of your own.");
+                    } else if (n == Now::found) {
+                        lost.note = (lost_by.several ? std::string("The others' game") : who + "'s game") + " goes on without you. Rejoin with code " +
+                                    way_back->asker.code + "; what you play until then isn't kept.";
+                    } else {
+                        lost.note = offline + (n == Now::full            ? "The room is full now. "
+                                               : n == Now::not_answering ? (lost_by.several ? std::string("The host") : who) + " isn't answering. "
+                                               : n == Now::asking        ? "The room hasn't been checked yet. "
+                                                                         : "") +
+                                    "You can try code " + way_back->asker.code + " later; what you play until then isn't kept.";
+                    }
+                }
+                static std::string noted; // (in the log, for tests)
+                if (lost.note != noted && !lost.note.empty()) std::printf("lost screen: held: %s\n", lost.note.c_str());
+                noted = lost.note;
                 static std::string told; // (in the log as it changes, for reports and tests)
                 const std::string line = lost.line.substr(0, lost.line.rfind("... "));
                 if (line != told) std::printf("lost screen: %s: %s\n", lost.title.c_str(), line.c_str()), told = line;

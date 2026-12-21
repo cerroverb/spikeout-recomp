@@ -373,7 +373,13 @@ choices):
     as it takes.
   "Continue without NAME", held 2 s (a press begun on that screen: Enter,
   Space, a pad's A or Start, a raw stick's button, the mouse or a finger on
-  it), goes on alone at any moment, under a new code.
+  it), goes on alone at any moment, under a new code. The button is a pill
+  that fills as the loading bars do, and names the key ("Hold ENTER to
+  continue without NAME"; the pad's own name for A once a pad was used last);
+  what going on means is said only while it's held, by the lobby's last
+  answer: the room there, full, its host silent, or not known (offline). Not
+  listed as it goes on ("YOU'RE OFFLINE, NOBODY CAN JOIN YET"): listed once
+  the lobby answers, the code said then (the owner's choices, 2026-12-21).
 - Never held: the host's goodbye; anyone else still heard (the room goes on
   at its next host, as above); a LAN game (no lobby to ask); a spectator.
   The room's own host: below.
@@ -416,8 +422,15 @@ owner's choices):
 - A lobby that doesn't know `whose` yet: on here, as before.
 - Never: while a spectator or anyone else is still heard; a goodbye; a LAN
   game; arcade link.
-- Not covered: the host's lobby connection dying while its players stay (the
-  room drops off the list until the host changes).
+- The host's lobby connection dying while its players stay (2026-12-20; the
+  room was on no list until the host changed): the host pings it every 15 s;
+  no answer in 10 s, or closed for 5 s, and the room is listed again under
+  its code over a new connection, made beside the old one, the game waiting
+  for nothing; no answer, again after 10, 20, 40, then every 60 s
+  (tools/listing_check.hpp, ListingKeeper in tools/room_rejoin.hpp, the
+  window's and gamerun's). Waiting rooms too, in the window. The lobby
+  gives a host with a key its code back where nobody has it (a waiting room,
+  or the lobby updated: nothing remembered). Tests: h7, h8, v7.
 - Tests: unit tests, lobby/test, tools/room-return-tests.ps1 h2-h6 (gamerun)
   and v2-v6 (the window hosting); -LocalLobby runs lobby/ on this PC
   (SPIKEOUT_TEST_LOBBY=URL), SPIKEOUT_TEST_LOBBY_DEAD=1: a lobby connection
