@@ -538,7 +538,10 @@ public:
 
 private:
     static std::vector<uint8_t> header(uint16_t type, const std::array<uint8_t, 12>& id) {
-        std::vector<uint8_t> m{static_cast<uint8_t>(type >> 8), static_cast<uint8_t>(type), 0, 0, 0x21, 0x12, 0xA4, 0x42};
+        // (made big enough at once: grown by its attributes, GCC 13 on Linux at -O3 warned falsely, array-bounds)
+        std::vector<uint8_t> m;
+        m.reserve(2048);
+        for (const int b : {type >> 8, type & 0xFF, 0, 0, 0x21, 0x12, 0xA4, 0x42}) m.push_back(static_cast<uint8_t>(b));
         m.insert(m.end(), id.begin(), id.end());
         return m;
     }
