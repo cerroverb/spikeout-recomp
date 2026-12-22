@@ -5281,3 +5281,17 @@ no answer in 3.5 s of asking.
 Tests: tests/test_net.cpp (the late relay while waiting and in the room, the address lost, when to ask), lobby/test, and
 two gamerun through the live lobby with SPIKEOUT_TEST_NO_RELAY_AT_FIRST=1 (with SPIKEOUT_TEST_RELAY_ONLY=1 on both and
 the first on the joiner only: let in through its late relay).
+
+### A host that has gone (issue 52, 2026-12-22)
+
+A machine whose power or internet went leaves its connection to the lobby open for a long time: its room stayed on the
+list and a join by its code was answered, with nobody there. The lobby (lobby/src/index.js, HOST_GONE) now takes a host
+silent for 90 s as gone: every version of the game pings each 30 s when it has nothing else to say, from a thread of its
+own, so that is three pings missed. The pings still don't wake the lobby: their time is the connection's own.
+
+- Its room is hidden, not deleted: off the list, and a join by its code says the host has gone. Its next word or ping
+  shows it again, under the same code.
+- In progress, a player of it may host it under its code, as once the connection had closed.
+- "whose" (a host back after losing everyone) is answered as before, the silent ones included.
+
+No change to the game, so every version gets it as the lobby is deployed. Tests: lobby/test (HOST_GONE 8 s there).
