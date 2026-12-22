@@ -71,6 +71,7 @@ survive a lost connection.
   asks again if the relay didn't answer.
 - **A "Communication error" after an enemy died and someone joined** is fixed (issue 53).
 - **Hits no longer sound twice** (issue 5), and the sound chips follow Supermodel's newest code.
+- **Mac**: one app for Apple silicon and Intel, signed and checked by Apple, so macOS no longer blocks it.
 - **PC and iPad by Arcade link**: both now speak the same version ([iPad test](#ipad-open-test)).
 
 <p align="center">
