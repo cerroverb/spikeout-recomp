@@ -66,7 +66,11 @@ std::optional<Release> newer_release(const Json& releases, std::string_view curr
         best = Release{};
         best->version = tag, best->page = r["html_url"].as_string();
         // its download for this system, and that download's signature
-        const std::string name = download_name(tag);
+        std::string name = download_name(tag);
+        // (macOS from 0.2.2 on: one app for both processors; the older releases have one each)
+        if (const std::string both = "spikeout-" + tag + "-macos.zip"; std::string_view(platform()).starts_with("macos") && r["assets"].is_array())
+            for (const Json& a : r["assets"].items())
+                if (a["name"].as_string() == both) name = both;
         const Json* file = nullptr;
         const Json* sig = nullptr;
         if (!name.empty() && r["assets"].is_array())

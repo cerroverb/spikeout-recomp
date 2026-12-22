@@ -82,7 +82,7 @@ jobs:
         run: tools/package-release.sh "$VERSION" windows-x64 build/spikeout-jit.exe build out
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
+          name: download-windows
           path: out/*.zip
 
   linux:
@@ -155,10 +155,10 @@ jobs:
         run: OPENSSL_LICENSE="$SSL_ROOT/LICENSE.txt" tools/package-release.sh "$VERSION" linux-x64 build/spikeout-jit build out
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: download-linux
           path: out/*.tar.gz
 
-  # (two Macs: Apple silicon and Intel, each its own download; the first Mac builds, untested here: no Mac)
+  # (two Macs: Apple silicon and Intel; the two joined into one download by mac-app below)
   macos:
     strategy:
       fail-fast: false
@@ -232,12 +232,76 @@ jobs:
         run: OPENSSL_LICENSE="$SSL_ROOT/LICENSE.txt" tools/package-release.sh "$VERSION" ${{ matrix.platform }} build/spikeout-jit build out
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.platform }}
+          name: mac-part-${{ matrix.platform }}
           path: out/*.zip
 
-  # A draft release with what was built (the Mac's only if it built: it's the first Mac build). Published by the owner.
+  # One Mac app for both processors, signed with the project's Developer ID and notarized by Apple (the owner,
+  # 2026-12-22): tools/mac-universal.sh. Without the certificate's secrets it is made as before, signed for no one.
+  mac-app:
+    needs: macos
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      SIGN: ${{ secrets.MAC_DEVELOPER_ID_P12 != '' && secrets.ASC_KEY_P8 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The version
+        run: echo "VERSION=${VERSION#release-build/}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mac-part-*
+          path: parts
+          merge-multiple: true
+      - name: The certificate
+        if: env.SIGN == 'true'
+        env:
+          P12: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_PASSWORD }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          # (a keychain of its own for the run, its password made here)
+          kc="$RUNNER_TEMP/signing.keychain-db"; kc_pass=$(uuidgen)
+          security create-keychain -p "$kc_pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pass" "$kc"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          rm "$RUNNER_TEMP/cert.p12"
+          # (Apple's certificate between the project's and its root)
+          curl -fsSL -o "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/g2.cer" -k "$kc" || true
+          security set-key-partition-list -S apple-tool:,apple: -k "$kc_pass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$kc"
+          id=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          [ -n "$id" ] || { echo "no Developer ID Application certificate in MAC_DEVELOPER_ID_P12" >&2; exit 1; }
+          echo "MAC_SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          echo "ASC_KEY_FILE=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: No certificate
+        if: env.SIGN != 'true'
+        run: |
+          echo "::warning::No MAC_DEVELOPER_ID_P12: the Mac app isn't signed or notarized (macOS asks the player to allow it)"
+      - name: One app for both processors
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: tools/mac-universal.sh "$VERSION" "parts/spikeout-$VERSION-macos-arm64.zip" "parts/spikeout-$VERSION-macos-x64.zip" out
+      - name: The debug symbols beside it
+        run: cp parts/*-debug-symbols.zip out/
+      - name: Remove the keychain and the key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: download-macos
+          path: out/*.zip
+
+  # A draft release with what was built (the Mac's only if it was made). Published by the owner.
   release:
-    needs: [windows, linux, macos]
+    needs: [windows, linux, mac-app]
     if: ${{ !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
@@ -246,6 +310,7 @@ jobs:
         run: echo "VERSION=${VERSION#release-build/}" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
+          pattern: download-*
           path: files
           merge-multiple: true
       - name: The downloads' signatures (the in-game update, docs/updating.md)

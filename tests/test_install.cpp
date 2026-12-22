@@ -143,6 +143,18 @@ TEST_CASE("net install: a release's download for this system found with its sign
     CHECK_EQ(r->signature_url, std::string("u2"));
     CHECK_EQ(r->download_size, uint64_t{1234});
     CHECK_EQ(r->digest, std::string("sha256:ab"));
+    // macOS: the one app for both processors taken when the release has it; elsewhere never
+    const std::string both_list = R"([{"tag_name":"v0.2.0","draft":false,"prerelease":false,"html_url":"page","assets":[
+        {"name":")" + name + R"(","browser_download_url":"u1","size":1234},
+        {"name":")" + name + R"(.sig","browser_download_url":"u2","size":64},
+        {"name":"spikeout-0.2.0-macos.zip","browser_download_url":"b1","size":99},
+        {"name":"spikeout-0.2.0-macos.zip.sig","browser_download_url":"b2","size":64}]}])";
+    const auto b = newer_release(*Json::parse(both_list), "0.1.0");
+    CHECK(b.has_value());
+    const bool mac = std::string(platform()).rfind("macos", 0) == 0;
+    CHECK_EQ(b->download, mac ? std::string("spikeout-0.2.0-macos.zip") : name);
+    CHECK_EQ(b->download_url, std::string(mac ? "b1" : "u1"));
+    CHECK_EQ(b->signature_url, std::string(mac ? "b2" : "u2"));
     // no signature beside it: not installable (still told)
     const std::string unsigned_list = R"([{"tag_name":"v0.2.0","draft":false,"prerelease":false,"html_url":"page","assets":[
         {"name":")" + name + R"(","browser_download_url":"u1","size":1234}]}])";

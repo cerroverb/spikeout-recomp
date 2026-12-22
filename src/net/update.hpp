@@ -33,7 +33,8 @@ bool dev_build(std::string_view version);  // "-dev": not a release
 
 // This build's downloads: its system's name in them ("windows-x64", "linux-x64", "macos-arm64", "macos-x64"; ""
 // none), and a version's download for it (spikeout-<version>-<platform>.zip, .tar.gz on Linux; "" none), as
-// tools/package-release.sh names them.
+// tools/package-release.sh names them (macOS: a release's one app for both processors, -macos.zip, comes first:
+// newer_release).
 const char* platform();
 std::string download_name(std::string_view version);
 

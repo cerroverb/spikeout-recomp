@@ -94,9 +94,12 @@ This recompiles the game into `build/generated/` (from the ROM: never commit it)
    `EHFrameRegistrationPlugin` / `setPlatformSetUp`, or emit `-fno-compact-unwind`-style objects (the target
    machine's `MCOptions`), so the frames registered are the ones used.
 2. **Executable memory.** Running from Terminal, unsigned, macOS lets JIT memory be written then made executable.
-   A signed app with the hardened runtime (needed to notarize) needs the `com.apple.security.cs.allow-jit`
-   entitlement and memory mapped with `MAP_JIT` (LLVM's in-process memory manager; check what JITLink's default
-   mapper does on Darwin). Not needed for a first test.
+   The download is signed with the hardened runtime (needed to notarize), which forbids it unless the app's
+   entitlements say otherwise: `assets/macos/entitlements.plist` (JITLink maps its memory without `MAP_JIT`, so
+   `allow-unsigned-executable-memory`; and `device.audio-input`, the microphone). `tools/mac-universal.sh` tries it
+   with a small program signed the same (`tools/mac_jit_probe.c`), joins the Apple silicon and Intel programs into
+   one app, signs it and has Apple notarize it (the release workflow's `mac-app`; its secrets:
+   `MAC_DEVELOPER_ID_P12`, `MAC_DEVELOPER_ID_PASSWORD`, and the iPad's `ASC_*` key).
 3. **The cache key** includes the CPU name and features (`jtmb.getCPU()`), so an M1 and an M3 translate separately:
    fine.
 4. **Warnings as errors**: CI builds the ahead-of-time build on macOS with `-Werror` (Apple Clang); the JIT library

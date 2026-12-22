@@ -390,8 +390,7 @@ translation is checked against the project's own ahead-of-time build by recordin
 | --- | --- |
 | Windows 10 or 11 (64-bit) | `spikeout-<version>-windows-x64.zip` |
 | Linux / Steam Deck (x86-64: glibc 2.31 or later, most Linux from 2020 on) | `spikeout-<version>-linux-x64.tar.gz` |
-| macOS 13.3 or later, Apple silicon (M1 and later) | `spikeout-<version>-macos-arm64.zip` |
-| macOS 13.3 or later, Intel | `spikeout-<version>-macos-x64.zip` |
+| macOS 13.3 or later, Apple silicon and Intel | `spikeout-<version>-macos.zip` (the `-arm64` and `-x64` files are the same app, for the in-game update of older versions) |
 
 **Windows**
 
@@ -421,8 +420,8 @@ The full guide, step by step (controls, the picture, online play, updating): [do
 **macOS**
 
 1. Unzip it and move `Spikeout` to Applications (or anywhere).
-2. The app isn't signed: the first time, right-click it and choose Open (or open it, then System Settings > Privacy &
-   Security > Open Anyway).
+2. Open it. From 0.2.2 on it's signed and checked by Apple (notarized), so macOS only asks whether to open an app from
+   the internet. (Older versions: open it, then System Settings > Privacy & Security > Open Anyway.)
 3. Choose your `spikeofe.zip` when it asks.
 
 **Where things are kept:** your settings, the cabinets' settings and rankings, the translated game and the game's
@@ -707,7 +706,6 @@ Every report helps: most of the network fixes so far came from a game that went 
   frames, cheaper corrections), lighter work for slower PCs while everyone is in the attract mode, and more tests over
   long distances
 - Smarter guessing of the other players' buttons, learnt from real games' presses (fewer corrections, fewer stutters)
-- macOS: signed and notarized apps
 - VRR screens (G-Sync, FreeSync): the arcade's own 57.5 frames a second with no picture ever repeated, and with
   smooth motion an exact multiple of it (115, 230). **Testers wanted:** if you have a VRR screen, please say so in an
   issue; it can't be checked without one
