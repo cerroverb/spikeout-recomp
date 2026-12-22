@@ -58,9 +58,70 @@ this recompilation comes next.
 
 ## Latest update
 
-**0.2.1** ([download](https://github.com/tastyrepublic/spikeout-recomp/releases/latest)), a small update with fixes:
+**0.2.2** ([download](https://github.com/tastyrepublic/spikeout-recomp/releases/latest)): voice chat, and online rooms that
+survive a lost connection.
 
-- **Everyone in a network room needs 0.2.1**: it can't share a room with 0.2.0-alpha.
+- **Everyone in a room needs 0.2.2**: it can't share a room with 0.2.1 or older.
+- **New: team voice chat.** Hold <kbd>T</kbd> (or press the right stick) to talk, in Network play and Arcade link, with no
+  account ([more](#new-in-022)).
+- **New: a lost connection no longer ends your game.** If you lose everyone at once, the game waits and takes you back to the
+  room by itself.
+- **New: the host can remove a player** before the game starts.
+- **Joining works for more people**: behind routers that block each other, the game now also tries its relay from your side, and
+  asks again if the relay didn't answer.
+- **A "Communication error" after an enemy died and someone joined** is fixed (issue 53).
+- **Hits no longer sound twice** (issue 5), and the sound chips follow Supermodel's newest code.
+- **PC and iPad by Arcade link**: both now speak the same version ([iPad test](#ipad-open-test)).
+
+<p align="center">
+  <img src="docs/images/voice-game.jpg" alt="A two-player game with voice: the seat list shows a green microphone beside the player who is talking" width="800">
+  <br><sub>Voice chat in a two-player game: a green microphone beside whoever is talking</sub>
+</p>
+
+### New in 0.2.2
+
+**Team voice chat.** Hold <kbd>T</kbd>, or press the right stick, and the others in your room hear you: in the waiting room and in
+the game, in Network play and Arcade link. Your voice is locked so that only your room can hear it, and your microphone isn't
+opened until you first press the key. In the seat list, a green microphone is someone talking, white is on and quiet, grey is
+off.
+
+**Esc > Sound** has its settings: voice chat on or off, hold or press to talk, the voices' volume, echo cancellation (so the
+others don't hear the game through your speakers), and a **Microphone test** that shows how loud you are and lets you hear
+yourself as the others will. The key is in **Esc > Controls**.
+
+<p align="center">
+  <img src="docs/images/voice-settings.jpg" alt="The Sound page with the voice chat settings" width="49%">
+  <img src="docs/images/microphone-test.jpg" alt="The microphone test: a level meter, and Hear yourself" width="49%">
+  <br><sub>Esc > Sound: the voice settings (left) and the microphone test (right)</sub>
+</p>
+
+**Back to your room after a lost connection.** When your connection drops, you no longer end up alone in a game of your own. The
+game pauses, says what it knows (your internet is down, or the room is still there) and goes back in as soon as it can.
+If you'd rather not wait, hold the button for two seconds to go on without the others. A host whose connection drops gets
+the same: if the others played on, the host goes back in as a player.
+
+**Remove a player.** Before the game starts, the host can choose a player in the room and remove them. They're told, and can't
+join that room again.
+
+<p align="center">
+  <img src="docs/images/lost-connection.jpg" alt="The lost connection screen: the game dimmed, what happened, and the button to go on alone" width="49%">
+  <img src="docs/images/remove-player.jpg" alt="The host's page to remove a player from the room" width="49%">
+  <br><sub>Waiting to go back to the room (left), and removing a player before the start (right)</sub>
+</p>
+
+### Fixed in 0.2.2
+
+- **Rooms and joining**: a join that got no answer now also goes through your own relay; a room is listed again if its host's
+  lobby connection dies; a closed room leaves the list at once; a room whose host has gone is taken off the list, and joining
+  it by code says so.
+- **Pauses**: a room could stand 4-9 seconds when a player came back from watching, or while a far player's game was on its way.
+- **Out of step**: a slow player put to watching could go out of step for good.
+- **A dead connection** no longer fills your line with data that can't arrive, and the player's other ways are tried.
+- **Menu**: mouse clicks work during network play, and on/off settings are switches.
+- **Widescreen HUD**: the charge count's top row stays with the rest of it.
+
+### What 0.2.1 brought
+
 - **Widescreen HUD**: the enlarged radar (Start in play) is no longer cut off (issue 49).
 - **Arcade link**: closing the window in a room no longer counts as a crash, and long button labels fit.
 - **Joining a game**: a pause of about 5 seconds when some players joined in the lighter one-board mode is gone.
@@ -119,6 +180,8 @@ and links iPads by **Arcade link**, with **voice chat**.
   after corrections. Cheaper corrections are next on the [roadmap](#roadmap).
 - **A line whose speed suddenly drops** (a phone hotspot moving, Wi-Fi busy) can delay the presses by about 0.3 s
   once, while the game learns the new speed.
+- **The lighter one-board mode** (chosen by itself on slower computers) can still freeze or pause when a player leaves or
+  loses the connection. It will be reworked in a later version.
 - **The lighter one-board mode with a far player on a phone hotspot**: a coin or a join can stand the room a second or
   two while that player's state arrives.
 - **When nobody is playing** (everyone in the attract mode), slower computers still work out every cabinet.
@@ -250,8 +313,8 @@ they can. In [Arcade link](#arcade-link-mode-a-preview) each iPad runs only its 
    tell us.
 3. Everyone presses **Ready**, and the host starts the game.
 
-It's for friends close by: on the same Wi-Fi the game goes straight between the iPads. iPads can't play with computers yet;
-that comes with the next release for Windows, Mac, Linux and Steam Deck.
+It's for friends close by: on the same Wi-Fi the game goes straight between the iPads. From 0.2.2 on,
+Windows, Mac, Linux and Steam Deck can join the same Arcade link rooms: this is new, so please tell us how it goes.
 
 <p align="center">
   <img src="docs/images/ipad-arcade-room.jpg" alt="An Arcade link room of two: both players ready, the link between them 0.1 ms, and the Start button" width="54%">
@@ -386,6 +449,7 @@ and screenshot keys too (each a key or a pad button).
 | <kbd>5</kbd> / <kbd>1</kbd> | Coin / start |
 | <kbd>Esc</kbd> | The menu (a pad: Guide, the touchpad, or Back + Start) |
 | <kbd>F9</kbd> / <kbd>F10</kbd> | Save state / the list of saves to load one (<kbd>F9</kbd> within 5 seconds of a load goes back) |
+| <kbd>T</kbd> (held) | Talk to your room (a pad: the right stick pressed) |
 | <kbd>F12</kbd> | A screenshot (in the folder the game was started from) |
 | <kbd>Tab</kbd> (held) | As fast as it goes |
 | <kbd>F2</kbd> / <kbd>F1</kbd> | The arcade's test and service buttons |
@@ -478,6 +542,8 @@ and only the players' inputs travel, so the game is the same on every screen.
 - **Join a game**: the list shows the games on the lobby and on your own network (no setup, nothing to forward), or
   join by code. Players can join a game already started; their cabinet joins as a new player joins a linked cabinet.
 - **No settings to tune**: the input delay and rollback are set automatically from how far apart the players are.
+- **Voice chat**: hold <kbd>T</kbd> or press the right stick to talk to your room ([more](#new-in-022)).
+- **If your connection drops**, the game waits and goes back to the room by itself, or you go on alone.
 - **Spectators**: up to four can watch a game (Watch in the list, or by code), a moment behind, never slowing the
   players.
 - **If the host leaves**, the game goes on and another player hosts it, under the same room code.
@@ -738,6 +804,7 @@ hashes (pictures, sound, RAM, recordings, save states), as the docs record. Each
 - [MAME](https://github.com/mamedev/mame) (`src/mame/sega/model3.cpp`): the second reference, for cross-checking and the ROM set's naming.
 - Motorola/IBM *PowerPC 603e RISC Microprocessor User's Manual* and *Programming Environments Manual*.
 - [Moira](https://github.com/dirkwhoffmann/Moira) by Dirk W. Hoffmann (MIT, in `third_party/moira`): the 68000 core that runs the network board's firmware and the sound and music boards' programs.
+- [Opus](https://opus-codec.org) and [SpeexDSP](https://gitlab.xiph.org/xiph/speexdsp) (BSD): voice chat's sound, and its echo cancellation. Room voice came first in the [DIY Game Lab fork](https://github.com/diygamelab-ai/diygamelab-spikeout-recomp) (GPL-3.0), which ours builds on.
 - [minimp3](https://github.com/lieff/minimp3) by lieff (CC0, in `third_party/minimp3`): decodes the music board's MPEG audio.
 - [LLVM](https://llvm.org) (Apache 2.0 with LLVM exceptions): translates the game's program at start.
 - [SDL 3](https://github.com/libsdl-org/SDL) (zlib licence): the window, the GPU, sound and pads.
