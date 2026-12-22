@@ -5260,3 +5260,24 @@ the addresses the lobby gave. Behind a router that uses another port for each ad
 Tests: tests/test_net.cpp, a relay on this machine (LocalRelay) and a host whose listed address leads nowhere: the join,
 the watch after a host change (both failed before) and a straight join that never asks the relay. Not tried between two
 real networks that block each other. Neither side having a relay is still no way in; a host really gone still no answer.
+
+### A relay asked for again (issue 52, 2026-12-22)
+
+The relay was asked for once, before a room was offered or joined, and a machine that got none had none for as long as the
+room lasted. It happens: of 15 plain requests from new sockets here, 1 on the relay's port 3478, 0 on 53 and 6 on 443 got
+no answer in 3.5 s of asking.
+
+- tools/relay_keeper.hpp, the window's and gamerun's: on the internet without a relay, asked again after 3 s, then
+  further apart (5 minutes at most), on a thread and a lobby connection of its own. Every port the lobby gives is tried
+  in turn (3.5 s each) before it counts as failed; an asking still on is left alone. The log says why there was none.
+- Come while waiting to be let in: the lobby is asked for the room again, so the host hears of the new address and we
+  have the host's as they are now (Session::host_at).
+- Come in the room: said in kStatus (six bytes more, read only if there), one more way for the others' routes.
+- Come to the host: the lobby told ("update" with port and candidates). A lobby from before that ignores it: its half
+  works once the lobby is deployed.
+- An address the relay no longer keeps (437, a login a day old, or 10 minutes without an answer to its refresh) is given
+  up and another asked for; it was held for good before.
+
+Tests: tests/test_net.cpp (the late relay while waiting and in the room, the address lost, when to ask), lobby/test, and
+two gamerun through the live lobby with SPIKEOUT_TEST_NO_RELAY_AT_FIRST=1 (with SPIKEOUT_TEST_RELAY_ONLY=1 on both and
+the first on the joiner only: let in through its late relay).

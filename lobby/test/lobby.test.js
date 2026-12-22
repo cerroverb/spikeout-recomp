@@ -138,6 +138,14 @@ test("a public game listed (in progress too, while a cabinet is empty), joined b
 	assert.equal((await guest.next("joining")).session, "abcdef");
 	assert.equal((await host.next("joiner")).watch, true);
 
+	// Its addresses again (a relay it had none of at first): the next joiner is given them; an update without them keeps them.
+	host.send({ t: "update", taken: 1, started: true, port: 47000, candidates: ["10.0.0.5:47000", "198.51.100.9:50123", "nonsense"] });
+	host.send({ t: "update", taken: 1, started: true });
+	guest.send({ t: "join", code, port: 1, candidates: [] });
+	const later = (await guest.next("joining")).candidates;
+	assert.ok(later.includes("198.51.100.9:50123") && later.includes("10.0.0.5:47000") && !later.includes("nonsense"));
+	await host.next("joiner");
+
 	guest.send("ping");
 	await guest.next("pong");
 	guest.send({ t: "turn" });

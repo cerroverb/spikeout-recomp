@@ -550,6 +550,11 @@ public:
     // lobby), for when routers won't let us through to each other.
     void use_relay(const std::vector<Address>& turn_servers, const std::string& username, const std::string& password);
     std::optional<Address> relay_address() const;
+    // Why there is none ("" while it is being asked, or none was given).
+    std::string relay_error() const;
+    bool relay_asked() const; // (being asked now: its ports tried in turn, 3.5 s each)
+    // Joining or watching, not let in yet: the host's addresses as the lobby has them now (asked again).
+    void host_at(const std::vector<Address>& addresses);
     // Every address another machine may reach us at (this machine's own on
     // its networks, our router's, the relay's), with our game port.
     std::vector<Address> candidates() const;

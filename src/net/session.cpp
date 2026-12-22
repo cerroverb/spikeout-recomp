@@ -390,6 +390,7 @@ struct Session::Impl {
         for (uint8_t s = 0; s < kMaxSeats; ++s)
             if (s != my_seat && peers[s].present && peers[s].reached && peers[s].address.relayed) relayed = static_cast<uint8_t>(relayed | 1u << s);
         w.u8(relayed);
+        if (turn && turn->relayed()) w.u32(turn->relayed()->ip), w.u16(turn->relayed()->port); // (it may have come after we joined)
         send_all(w.out);
         status_sent = Clock::now();
     }
@@ -495,6 +496,7 @@ struct Session::Impl {
         Clock::time_point their_time_at{};
         int rtt = -1;
         std::vector<Address> candidates; // where it may be reached (tried until it answers)
+        Address relay_at;                // (its relay's address as it last said: kStatus; one of them)
         bool reached = false;
         Clock::time_point direct_heard{}; // (last heard not through our relay)
         bool wants_state = false;         // (the host: it waits for every board's state)
@@ -2371,6 +2373,8 @@ struct Session::Impl {
                     if (p.present && !was) said_bye[s] = false, gone_name[s].clear(), parting_seen[s] = false, parting_end[s] = false;
                     for (const Address& a : where) permit(a);
                     p.candidates = std::move(where);
+                    if (p.relay_at.ip && std::find(p.candidates.begin(), p.candidates.end(), p.relay_at) == p.candidates.end())
+                        p.candidates.push_back(p.relay_at); // (its own word of it, maybe newer than the host's)
                 }
             }
             break;
@@ -2524,7 +2528,17 @@ struct Session::Impl {
                 }
                 if (r.ok() && r.left() > 0) s.relayed = r.u8();
             }
+            Address relay_at;
+            if (r.ok() && r.left() >= 6) relay_at.ip = r.u32(), relay_at.port = r.u16();
             if (!r.ok() || from >= seats) break;
+            if (Peer& p = peers[from]; relay_at.ip && relay_at.port && !(p.relay_at == relay_at)) {
+                // (its relay's address: another way to it, for our routes and for those the host tells of it)
+                std::erase(p.candidates, p.relay_at);
+                p.relay_at = relay_at;
+                if (std::find(p.candidates.begin(), p.candidates.end(), relay_at) == p.candidates.end()) p.candidates.push_back(relay_at);
+                permit(relay_at);
+                detail(who_is(from) + " can be reached through its relay");
+            }
             // (a joiner too slow to meet the room watching it, its seat kept: said here as it starts and ends, the
             // window's notices and seat list from SeatView)
             if (s.watching != peers[from].status.watching) {
@@ -4268,7 +4282,37 @@ void Session::use_relay(const std::vector<Address>& turn_servers, const std::str
         m.permit(p.address);
         for (const Address& a : p.candidates) m.permit(a);
     }
+    for (const auto& v : m.watchers) {
+        if (!v.present) continue;
+        m.permit(v.address);
+        for (const Address& a : v.candidates) m.permit(a);
+    }
     for (const Address& a : m.host_candidates) m.permit(a);
+    for (const Address& a : m.knocked) m.permit(a);
+    for (const Impl::Punch& p : m.punches) // (players on their way in)
+        for (const Address& a : p.to) m.permit(a);
+}
+
+std::string Session::relay_error() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->turn && impl_->turn->failed() ? impl_->turn->error() : std::string();
+}
+
+bool Session::relay_asked() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->turn && !impl_->turn->failed() && !impl_->turn->relayed();
+}
+
+void Session::host_at(const std::vector<Address>& addresses) {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    if (!m.waiting_to_join()) return;
+    for (const Address& a : addresses) {
+        m.permit(a);
+        if (std::find(m.host_candidates.begin(), m.host_candidates.end(), a) == m.host_candidates.end() && m.host_candidates.size() < 16)
+            m.host_candidates.push_back(a);
+    }
+    m.last_join = Clock::time_point{}; // (asked at once)
 }
 
 std::optional<Address> Session::relay_address() const {

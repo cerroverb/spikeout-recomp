@@ -17,8 +17,9 @@
 //                                           nobody: with it the machine lists its game again over a new connection)
 //   whose  {session, key}                -> whose {rooms: [{code, taken, seats, ago}]} (a host back after losing
 //                                           everyone: who else has listed this game, `ago` ms ago; its own left out)
-//   update {taken, started[, watchers, stage, area, difficulty]}  (the host's game; stage and area: what its game is playing;
-//                                        difficulty: its arcade level + 1, 1 easiest - 5 hardest, release 6)
+//   update {taken, started[, watchers, stage, area, difficulty, port, candidates]}  (the host's game; stage and area: what its game is playing;
+//                                        difficulty: its arcade level + 1, 1 easiest - 5 hardest, release 6; candidates:
+//                                        its addresses again, a relay come since it offered the game)
 //   unhost {}
 //   join   {code, port, candidates[, watch]}
 //                                        -> joining {code, name, seats, session, candidates, country} (watch: a
@@ -384,6 +385,11 @@ export class Lobby extends DurableObject {
 				if (!a.game) return send({ t: "error", why: "no game offered" });
 				a.game.taken = Math.min(a.game.seats, Math.max(1, Number(m.taken) | 0));
 				a.game.started = Boolean(m.started);
+				// (its addresses again: a relay it had none of when it offered the game; optional, 2026-12-22)
+				if (Array.isArray(m.candidates)) {
+					const port = Number(m.port) | 0;
+					a.game.candidates = candidates(m.candidates, seen && port ? `${seen}:${port}` : "");
+				}
 				if (m.watchers !== undefined) a.game.watchers = Math.min(4, Math.max(0, Number(m.watchers) | 0));
 				// (the game's stage and area, as the host's game has them: shown beside the room in the list; 0.1.0-preview5)
 				if (m.stage !== undefined) a.game.stage = Math.min(15, Math.max(0, Number(m.stage) | 0));

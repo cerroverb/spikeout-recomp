@@ -106,6 +106,7 @@
 #include "arcade_settings.hpp"
 #include "net_frame.hpp"
 #include "netplay.hpp"
+#include "relay_keeper.hpp" // (a relay asked for again while there is none: issue 52)
 #include "room_rejoin.hpp" // (back to the room after losing everyone in it at once: issue 52)
 #include "direct_link.hpp"
 #include "net/compress.hpp"
@@ -2781,6 +2782,8 @@ struct NetGame {
     std::unique_ptr<net::LobbyClient> lobby = std::make_unique<net::LobbyClient>(); // (another once its connection is gone)
     std::thread worker;
     tools::ListingKeeper keeper; // (hosting on the internet: the room's entry on the lobby)
+    tools::RelayKeeper relay;    // (on the internet: a relay asked for again while there is none)
+    bool addresses_changed = false; // (hosting: a relay come later, the lobby not told yet)
     bool host = false, internet = false, running = false;
     bool spectator = false; // (watching it: Session::watch)
     std::size_t listed_taken = 1; // (the host, on the internet: the players the lobby last heard of)
@@ -2802,7 +2805,7 @@ struct NetGame {
         });
     }
     ~NetGame() {
-        keeper.drop(); // (its thread uses the session)
+        keeper.drop(), relay.drop(); // (their threads use the session)
         if (worker.joinable()) worker.join();
         play.reset(); // (its thread first: it calls back into the table and the status)
     }
@@ -7915,6 +7918,14 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            if (netgame->internet && netgame->ready && !netgame->failed && !(netgame->spectator && netgame->session().greeted())) {
+                tools::RelayKeeper::Room room{build, player_name(settings), net::kLobbyUrl, {}, netgame->spectator};
+                if (!netgame->host && !netgame->session().greeted()) { // (still waiting to be let in)
+                    std::lock_guard guard(netgame->lock);
+                    room.code = netgame->code;
+                }
+                if (netgame->relay.keep(netgame->session(), room, !lost_now && !going_back)) netgame->addresses_changed = true;
+            }
             if (netgame->host && netgame->internet && netgame->ready) { // (a game in progress too: players join it)
                 tools::lobby_pump(*netgame->lobby, netgame->session());
                 std::size_t taken = 0;
@@ -7922,6 +7933,10 @@ int main(int argc, char** argv) {
                 // (and the game's stage and area, the owner's "which stage the game is in": stage_of, area_of)
                 const int stage = netgame->running ? shared.room_stage.load() : 0, area = netgame->running ? shared.room_area.load() : 0;
                 const int difficulty = shared.room_difficulty.load(); // (the room's, + 1: a coloured pill in the lists)
+                if (netgame->addresses_changed) {
+                    netgame->addresses_changed = false;
+                    tools::tell_addresses(*netgame->lobby, netgame->session(), taken, netgame->running);
+                }
                 if (taken != netgame->listed_taken || stage != netgame->listed_stage || area != netgame->listed_area ||
                     difficulty != netgame->listed_difficulty) { // the lobby's list up to date
                     netgame->listed_taken = taken, netgame->listed_stage = stage, netgame->listed_area = area;
