@@ -7629,17 +7629,25 @@ int main(int argc, char** argv) {
         // log silent): how long, every 15 s; given up after kNoAnswer, said why.
         if (netgame && !netgame->host && !netgame->running && netgame->ready && !netgame->failed) {
             constexpr auto kNoAnswer = std::chrono::seconds(45);
-            if (netgame->session().greeted()) netgame->asked_at = {};
+            if (netgame->session().greeted()) {
+                if (netgame->told_at != netgame->asked_at) netgame->set_status("The host let us in"); // ("no answer" was shown)
+                netgame->asked_at = netgame->told_at = {};
+            }
             else if (netgame->asked_at == std::chrono::steady_clock::time_point{}) netgame->asked_at = now, netgame->told_at = now;
             else if (now - netgame->asked_at >= kNoAnswer) {
-                std::printf("net: no answer from the host's computer in %lld s: given up\n",
-                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()));
+                const net::Session::JoinTries tries = netgame->session().join_tries();
+                std::printf("net: no answer from the host's computer in %lld s: given up (%s)\n",
+                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()), tries.text.c_str());
                 netgame->fail(std::string("No answer from the host's computer (") + (netgame->spectator ? "watching" : "joining") +
-                              "): its network may block players from outside, or it has just closed the game.");
+                              (tries.host_heard ? "): it's there, but your network and the host's block each other."
+                                                : "): it has probably closed the game or lost its connection."));
             } else if (now - netgame->told_at >= std::chrono::seconds(15)) {
                 netgame->told_at = now;
-                std::printf("net: still waiting for the host's answer after %lld s\n",
-                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()));
+                const net::Session::JoinTries tries = netgame->session().join_tries();
+                std::printf("net: still waiting for the host's answer after %lld s (%s)\n",
+                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()), tries.text.c_str());
+                netgame->set_status(tries.host_heard ? "The host is there, but hard to reach. Still trying..."
+                                                     : "No answer from the host: it may have gone. Still trying...");
             }
         }
         // The host left the game in progress and this machine hosts the room

@@ -374,6 +374,13 @@ public:
     bool seated() const;
     // Joining or watching: the host (or the room's new host) has let us in; hosting: true.
     bool greeted() const;
+    // Not let in yet: whether the host's own packets come (it is there, the lobby told it of us: then only the way to it is
+    // missing), and which ways were asked, for the log.
+    struct JoinTries {
+        bool host_heard = false;
+        std::string text;
+    };
+    JoinTries join_tries() const;
     // The host: the game's stage, for the lists (the LAN's beacon, GameInfo::stage; the window's lobby update): 0 not
     // playing, 1-3 stages 1-3, 4 the final stage (the window reads it from the game: kStageNames there); `area` the game's area number (its table at 0xA1D24), 0 unknown.
     void set_stage(uint8_t stage, uint8_t area);
@@ -437,6 +444,9 @@ public:
         // authority adds to that way (docs/room-timing.md)
         static constexpr int16_t kNoJitter = INT16_MIN;
         std::array<int16_t, kMaxSeats> jitter{kNoJitter, kNoJitter, kNoJitter, kNoJitter};
+        // and the seats it reaches through its own relay (a bit each), filled in by the session as it sends: to them it
+        // comes from an address like any other (SeatView::link)
+        uint8_t relayed = 0;
         bool operator==(const Status&) const = default;
     };
     // The room timing plan in use (docs/room-timing.md, tools/room_timing.hpp): each seat's input delay and offset

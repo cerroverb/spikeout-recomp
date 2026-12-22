@@ -5239,3 +5239,24 @@ Two causes, two fixes:
 
 Network effect: no format change and no protocol change. A machine sends less on returning from an aside, and paces
 differently after a rest.
+
+### A join that got no answer (issue 52, 2026-12-21)
+
+27 tries in the reports to 0.2.1 went unanswered, 45 s each. In the two with a detailed log the host was there: its
+punches (kPunch, five a second) came in through the joiner's own relay all along, and the joiner asked only straight, at
+the addresses the lobby gave. Behind a router that uses another port for each address it sends to, those lead nowhere.
+
+- Unanswered for 2 s, a joiner or spectator asks through its own relay too: back where the host's punches come from, and
+  at the host's addresses; the straight ones go on, and a straight punch's address is asked at once. A join answered
+  sooner never uses the relay. Players on a relay go on looking for a straight way (routes()); a spectator stays on the
+  way that let it in, which is why the straight answer gets its 2 s first.
+- A spectator not yet let in takes a welcome from where a punch came from as well: the room's host isn't seat 1 after a
+  host change, and its welcome was dropped unless it came from an address the lobby had.
+- kStatus has a byte more, the seats its sender reaches through its own relay: the others showed DIRECT for them. Read
+  only if it is there, so the protocol number stays.
+- The log says which ways were asked and whether the host's own packets came; the window says "The host is there, but
+  hard to reach" or "it may have gone" after 15 s, and which of the two when it gives up.
+
+Tests: tests/test_net.cpp, a relay on this machine (LocalRelay) and a host whose listed address leads nowhere: the join,
+the watch after a host change (both failed before) and a straight join that never asks the relay. Not tried between two
+real networks that block each other. Neither side having a relay is still no way in; a host really gone still no answer.
