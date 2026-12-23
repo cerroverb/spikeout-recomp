@@ -5,7 +5,7 @@
 # crash reports: tools/player_report.hpp).
 #
 #   tools/package-release.sh VERSION PLATFORM EXE BUILD_DIR OUT
-#     PLATFORM: windows-x64, linux-x64 or macos-arm64; EXE: the built spikeout-jit; BUILD_DIR: its build folder (the
+#     PLATFORM: windows-x64, linux-x64, linux-arm64 or macos-arm64; EXE: the built spikeout-jit; BUILD_DIR: its build folder (the
 #     libraries' sources are in BUILD_DIR/_deps); OUT: where the files go.
 #   OPENSSL_LICENSE=FILE: OpenSSL's licence, when OpenSSL is built in (Linux, macOS).
 #
@@ -121,12 +121,15 @@ EOF
     case $platform in
     linux-*)
         echo
+        [ "$platform" = linux-x64 ] && which="the Steam Deck included" || which="for 64-bit ARM (aarch64)"
         echo "Linux: built in Valve's Steam Runtime (sniper) SDK: runs on Linux from about 2020 on"
-        echo "(glibc 2.31 or later), the Steam Deck included. Make it runnable (chmod +x spikeout) if"
+        echo "(glibc 2.31 or later), $which. Make it runnable (chmod +x spikeout) if"
         echo "your file manager doesn't."
         echo "The icon is spikeout.png (for Steam's artwork, as a non-Steam game). ./add-to-menu.sh adds"
         echo "Spikeout to your desktop's applications menu, with the icon (again if you move the folder)."
-        echo "The Steam Deck, step by step: https://github.com/tastyrepublic/spikeout-recomp/blob/main/docs/steam-deck.md" ;;
+        if [ "$platform" = linux-x64 ]; then
+            echo "The Steam Deck, step by step: https://github.com/tastyrepublic/spikeout-recomp/blob/main/docs/steam-deck.md"
+        fi ;;
     macos-*)
         echo
         [ "$platform" = macos-arm64 ] && kind="Apple silicon: M1 and later" || kind="Intel processors"
