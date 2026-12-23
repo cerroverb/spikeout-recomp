@@ -2,10 +2,10 @@ name: Release
 
 # The downloads, built here instead of on the owner's PC (owner, 2026-11-09): the window with the JIT (spikeout-jit:
 # the game translated from the player's own ROM set at its first start, nothing made from the ROM inside) for
-# Windows (MinGW GCC, as built and tested on the owner's PC), Linux (Valve's Steam Runtime "sniper" SDK: Linux from
-# about 2020 on and the Steam Deck) and macOS (Apple silicon), packed by tools/package-release.sh, then a DRAFT
-# release with them (published by the owner, by hand). CI has no ROM: the downloads are started on real machines
-# before publishing.
+# Windows (MinGW GCC, as built and tested on the owner's PC), Linux x86-64 and ARM64 (Valve's Steam Runtime "sniper"
+# SDK: Linux from about 2020 on and the Steam Deck) and macOS (Apple silicon), packed by tools/package-release.sh,
+# then a DRAFT release with them (published by the owner, by hand). CI has no ROM: the downloads are started on real
+# machines before publishing.
 #
 # Started by pushing a branch release-build/VERSION (e.g. release-build/0.1.0-preview2), or by hand (Actions > Release
 # > Run workflow) once this file is on main. LLVM, and OpenSSL where it is built in, are built once per system and
@@ -85,9 +85,32 @@ jobs:
           name: download-windows
           path: out/*.zip
 
+  # (two: x86-64 and ARM64, each in the SDK for its processor)
   linux:
-    runs-on: ubuntu-24.04
-    container: registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            sdk: registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest
+            platform: linux-x64
+            cmake: x86_64
+            cmake_sha256: ed85135c5a5135b45e50423cb406dea04ca3338da0b8ef3c9ede963559680be0
+            ninja: ninja-linux.zip
+            ninja_sha256: 5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6
+            ssl: linux-x86_64
+            cache: sniper-gcc14           # (the keys the first builds were cached under)
+          - runner: ubuntu-24.04-arm
+            sdk: registry.gitlab.steamos.cloud/steamrt/sniper/sdk/arm64:latest
+            platform: linux-arm64
+            cmake: aarch64
+            cmake_sha256: 301d5063ab259577c1b57ce5490b1aab9ea5c56dc4c822f73499553dab94925f
+            ninja: ninja-linux-aarch64.zip
+            ninja_sha256: fd2cacc8050a7f12a16a2e48f9e06fca5c14fc4c2bee2babb67b58be17a607fc
+            ssl: linux-aarch64
+            cache: sniper-arm64-gcc14
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.sdk }}
     timeout-minutes: 330
     defaults:
       run:
@@ -102,12 +125,12 @@ jobs:
       # (the SDK's CMake is older than LLVM 18 wants: Kitware's)
       - name: CMake
         run: |
-          curl -fsSL -o cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v4.4.5/cmake-4.4.5-linux-x86_64.tar.gz
-          echo "ed85135c5a5135b45e50423cb406dea04ca3338da0b8ef3c9ede963559680be0  cmake.tar.gz" | sha256sum -c
+          curl -fsSL -o cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v4.4.5/cmake-4.4.5-linux-${{ matrix.cmake }}.tar.gz
+          echo "${{ matrix.cmake_sha256 }}  cmake.tar.gz" | sha256sum -c
           mkdir -p /opt/cmake && tar -xzf cmake.tar.gz -C /opt/cmake --strip-components=1
           echo "/opt/cmake/bin" >> "$GITHUB_PATH"
-          command -v ninja || { curl -fsSL -o ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip &&
-            echo "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6  ninja.zip" | sha256sum -c &&
+          command -v ninja || { curl -fsSL -o ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.13.2/${{ matrix.ninja }} &&
+            echo "${{ matrix.ninja_sha256 }}  ninja.zip" | sha256sum -c &&
             python3 -c "import zipfile; zipfile.ZipFile('ninja.zip').extractall('/usr/local/bin')" && chmod +x /usr/local/bin/ninja; }
       # (OpenSSL 3 built in: the SDK's is 1.1, which current Linux systems no longer have)
       - name: OpenSSL from the cache
@@ -115,21 +138,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.SSL_ROOT }}
-          key: openssl-${{ env.OPENSSL_VERSION }}-sniper-gcc14
+          key: openssl-${{ env.OPENSSL_VERSION }}-${{ matrix.cache }}
       - name: OpenSSL
         if: steps.ssl.outputs.cache-hit != 'true'
         run: |
           curl -fsSL -o ssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
           echo "$OPENSSL_SHA256  ssl.tar.gz" | sha256sum -c
           tar -xzf ssl.tar.gz && cd "openssl-$OPENSSL_VERSION"
-          CC=gcc-14 ./Configure linux-x86_64 no-shared no-tests no-docs "--prefix=$SSL_ROOT" --libdir=lib
+          CC=gcc-14 ./Configure ${{ matrix.ssl }} no-shared no-tests no-docs "--prefix=$SSL_ROOT" --libdir=lib
           make -j4 && make install_sw && cp LICENSE.txt "$SSL_ROOT/"
       - name: LLVM from the cache
         id: llvm
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LLVM_ROOT }}
-          key: llvm-linux-sniper-gcc14-${{ hashFiles('cmake/llvm.cmake') }}
+          key: llvm-linux-${{ matrix.cache }}-${{ hashFiles('cmake/llvm.cmake') }}
       - name: Configure (LLVM built here when not in the cache)
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release --toolchain /usr/share/steamrt/cmake/gcc-14.cmake -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=TRUE
@@ -152,10 +175,10 @@ jobs:
       - name: What it needs from the system
         run: objdump -p build/spikeout-jit | grep -E 'NEEDED|GLIBC_2\.[0-9]+' | sort -u | tail -n 40
       - name: Pack
-        run: OPENSSL_LICENSE="$SSL_ROOT/LICENSE.txt" tools/package-release.sh "$VERSION" linux-x64 build/spikeout-jit build out
+        run: OPENSSL_LICENSE="$SSL_ROOT/LICENSE.txt" tools/package-release.sh "$VERSION" ${{ matrix.platform }} build/spikeout-jit build out
       - uses: actions/upload-artifact@v4
         with:
-          name: download-linux
+          name: download-${{ matrix.platform }}
           path: out/*.tar.gz
 
   # (two Macs: Apple silicon and Intel; the two joined into one download by mac-app below)

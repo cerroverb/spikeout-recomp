@@ -30,7 +30,7 @@ is kept to go back to.
 GitHub's release list already gives each file's `name`, `browser_download_url`, `size` and `digest`
 (`sha256:...`, worked out by GitHub at upload). `net::newer_release` takes, from the newest newer release, the
 download for this computer, `spikeout-<version>-<platform>.zip` (`.tar.gz` on Linux; platforms `windows-x64`,
-`linux-x64`, `macos-arm64`, `macos-x64`, as `tools/package-release.sh` names them), and its signature
+`linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, as `tools/package-release.sh` names them), and its signature
 `<name>.sig`. A release without both: told, not installable.
 
 `net::install::Download` (libcurl, a thread of its own; `src/net/install_download.cpp`) fetches the signature,
