@@ -27,11 +27,14 @@
 #include "runtime/watched_memory.hpp"
 
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -70,6 +73,18 @@ inline bool stream_relay(const std::vector<uint8_t>& p) { return stream_relay(p.
 // Either: a packet of the emulation's own, not a node's data frame as the firmware sent it (tools skip these).
 inline bool link_extra(const std::vector<uint8_t>& p) { return ring_pass(p) || stream_relay(p); }
 
+// A simulated board's part of a frame's meeting (NetLink::meet): what it is doing, and its segment of comm RAM.
+struct SimMeeting {
+    static constexpr uint8_t kStopped = 0xFF;
+    uint8_t phase = kStopped; // SimNetBoard::State, or kStopped (its run register 0)
+    bool master = false;
+    std::vector<uint8_t> segment; // (Ready only)
+};
+
+// Who runs a cabinet's frame ends at the meetings (one board a PC, tools::remote::Cabinets): its own thread; `leads`: its
+// own, which makes other cabinets too and comes for them; `made`: another's (its own thread idle).
+enum class LinkRunner : uint8_t { own, leads, made };
+
 // What the board sends its segments over: the next cabinet in the ring,
 // receiving from the previous one.
 class NetLink {
@@ -91,6 +106,20 @@ public:
     // fills its table from them as its ring passes would have (the same data, the same frame). false from gather: the
     // link broke.
     virtual bool gathers() const { return false; }
+    // Network play's simulated boards, all in one process (LinkRing::set_meets, docs/sim-board.md): every cabinet comes
+    // here once at each frame's end, whatever its board is doing. meeting(): this one's part, to fill; come() hands it
+    // in; meet() waits until all have come and gives every cabinet's part by its place on the ring (nullptr: its run has
+    // ended), good until this cabinet's next meet(); empty: the game is stopping. Two steps, as one thread can run
+    // several cabinets (one board a PC): it comes for all of them, then meets for each.
+    virtual bool meets() const { return false; }
+    virtual SimMeeting& meeting() { static thread_local SimMeeting none; return none; }
+    virtual void come() {}
+    // Waits until every cabinet with a thread of its own has come to the meeting this one has come to (not the `made`
+    // ones, one becoming so meanwhile included).
+    virtual void wait_for_rest() {}
+    virtual void run_by(LinkRunner) {}
+    virtual const std::vector<const SimMeeting*>& meet() { static const std::vector<const SimMeeting*> none; return none; }
+    virtual std::size_t place() const { return 0; }
     virtual bool gather(const uint8_t* /*own*/, std::size_t /*size*/, std::vector<std::vector<uint8_t>>& /*by_distance*/) {
         return false;
     }
@@ -159,6 +188,30 @@ public:
     // Every packet as it is sent, before on_departure (the sending board, the packet's number on its link, the data,
     // changeable): one board a PC puts a made packet's real one in, once it has come (tools::NodeCheck::patch).
     void on_patch(std::function<void(std::size_t, uint64_t, std::vector<uint8_t>&)> fn) { state_->on_patch = std::move(fn); }
+    // Where the boards meet (set_meets) a cabinet has one packet a frame, its segment, numbered by its frames' ends:
+    // on_patch and on_departure get it as it comes, its bytes in the order the real board sends them (a node's). And
+    // what each cabinet took in at a meeting, every other's part (pack_meeting), numbered the same (the receiving board,
+    // the number, its time, the data): what a board run on alone from its backup needs (tools::backup).
+    void on_table(std::function<void(std::size_t, uint64_t, uint64_t, const std::vector<uint8_t>&)> fn) { state_->on_table = std::move(fn); }
+    static std::vector<uint8_t> pack_meeting(const std::vector<const SimMeeting*>& all, std::size_t me);
+    // (into `all`, by place, `me` left as it is; false: not such a packet)
+    static bool unpack_meeting(const std::vector<uint8_t>& data, std::vector<SimMeeting>& all, std::vector<bool>& there);
+
+    // The simulated boards' link in network play: a meeting at each frame's end (NetLink::meet) in place of packets.
+    // Every board runs on its own thread, all at once, meeting (tools::Turns) at the same lines of each frame: so at a
+    // meeting there every board has been through the same frames' ends and nothing is on its way. A state's ring part
+    // then needs nothing of it, and going back only clears it (cut_state). Set before the ports are made.
+    void set_meets(bool on) { state_->meets = on; }
+    bool meets() const { return state_->meets; }
+    // A new run of the boards on this ring (tools::Turns::set_ring, before their threads start): every one here again. Kept
+    // from the run before, "left" let each go on without the others and broke the link: a machine put back from the
+    // host's state was out of step for good (net-cases g18e, gamerun, 2026-12-23; the window makes a new ring).
+    void begin();
+    // A board's run ended (the others no longer wait for it), or the whole game stopping (every meet() returns).
+    void leave(std::size_t i);
+    void close();
+    // Time spent waiting in meet(), ms, by board.
+    double meet_wait_ms(std::size_t i) const { return state_->waited[i]; }
 
     // Save states: true once every board's state has been saved since the
     // last cut_state (a cut is under way while some have).
@@ -203,6 +256,7 @@ private:
         std::function<void(std::size_t, uint64_t, uint64_t, uint64_t)> on_receive;
         std::function<void(std::size_t, uint64_t, uint64_t, const std::vector<uint8_t>&)> on_departure;
         std::function<void(std::size_t, uint64_t, std::vector<uint8_t>&)> on_patch;
+        std::function<void(std::size_t, uint64_t, uint64_t, const std::vector<uint8_t>&)> on_table;
         // A cut under way: by board, whether it has saved, its counts then,
         // and (as receiver) the packets it has taken in since.
         std::vector<uint8_t> saved; // (bytes: each board's thread writes its own)
@@ -211,6 +265,17 @@ private:
         std::vector<std::deque<Packet>> recent; // by receiver: the last it took in (rewind)
         std::vector<uint64_t> skip;             // by sender: its next sends not sent (unsend)
         void arrive(std::size_t to, Packet p);
+        // The meetings: two rounds' parts kept (a board can be one round on while another still reads the last).
+        bool meets = false;
+        std::mutex meet_lock;
+        std::condition_variable met;
+        std::vector<std::array<SimMeeting, 2>> parts;     // by board, then its round & 1
+        std::unique_ptr<std::atomic<uint64_t>[]> rounds;  // by board: the meetings it has come to
+        std::unique_ptr<std::atomic<bool>[]> left;        // by board: its run ended
+        std::unique_ptr<std::atomic<LinkRunner>[]> runner; // by board: who runs its frame ends
+        std::atomic<bool> closed{false};
+        int asleep = 0; // (meet_lock)
+        std::vector<double> waited;
     };
     class Port;
     std::shared_ptr<State> state_;
@@ -237,6 +302,13 @@ public:
     virtual void sync(uint64_t /*main_cycles*/) {}
     // End of a main board frame (after sync).
     virtual void end_frame() {}
+    // One board a PC: who runs this board's frame ends (tools::remote::Cabinets). Not its own thread alone (leads, made):
+    // end_frame() then only hands its part in, where the cabinets meet, and finish_frame() takes the others' in, once
+    // that thread has ended the frame of every cabinet it runs. Nothing for a board with packets.
+    virtual void run_by(LinkRunner) {}
+    virtual void finish_frame() {}
+    // Between the two, before that thread takes any lock a board on its own thread may need to end its frame.
+    virtual void wait_for_rest() {}
 
     // One line for run reports.
     virtual std::string describe() const = 0;
@@ -260,13 +332,31 @@ public:
     void write16(uint32_t addr, uint16_t data) override;
     void write32(uint32_t addr, uint32_t data) override;
 
+    void sync(uint64_t main_cycles) override {
+        if (link_->meets()) link_->set_time(main_cycles); // (its packet's time: on_departure's)
+    }
     void end_frame() override { run_frame(); }
+    void run_by(LinkRunner who) override {
+        runner_ = who;
+        link_->run_by(who);
+    }
+    void wait_for_rest() override {
+        if (link_->meets() && come_) link_->wait_for_rest();
+    }
+    void finish_frame() override {
+        if (link_->meets() && come_) finish_met_frame();
+    }
+    bool host_comm_view(uint8_t* out, uint32_t bytes) override;
     void state(m3::State& s) override;
     std::string describe() const override;
 
     // Once a frame, after the main board's frame.
     void run_frame();
     void reset();
+    // run_frame() where the cabinets meet (NetLink::meets): the same steps, the same frame. Its part handed in, then the
+    // others' taken in (at once, or by finish_frame()).
+    void come_to_meeting();
+    void finish_met_frame();
     // Taking over a linked game from the real board (gamerun --netboard sim on a state saved with m3::CommBoard):
     // the net RAM the game wrote (the 68000's, big-endian words), the comm RAM banks as the main board reads them
     // (the one it sees and the other), this cabinet's place on the ring; the link Ready, as after Testing. Without
@@ -284,6 +374,8 @@ public:
     uint16_t net_ram16(uint32_t byte) const { return le16(&net_ram_[byte & 0xFFFE]); }
 
 private:
+    void start_steps(); // (Start and Init, the same with every link)
+    void link_ready(uint8_t machines, uint8_t index); // Testing done: the others' number, this one's place
     uint16_t read_io(uint32_t reg) const;
     void write_io(uint32_t reg, uint16_t data);
 
@@ -303,6 +395,8 @@ private:
     uint8_t* external() { return buffer_.data() + (commbank_ ? 0 : 0x10000); }
 
     std::unique_ptr<NetLink> link_;
+    LinkRunner runner_ = LinkRunner::own; // (not the game's: no part of a state)
+    bool come_ = false;                   // (its part handed in, the others' not taken in yet: within a frame's end only)
     WatchedVector<uint8_t> net_ram_;  // 64 KB
     WatchedVector<uint8_t> buffer_;   // 128 KB: two comm RAM banks
     bool commbank_ = false;

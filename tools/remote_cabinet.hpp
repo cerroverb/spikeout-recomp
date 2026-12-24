@@ -301,6 +301,8 @@ public:
     }
 
     ~Cabinets() { stop_workers(); }
+    // Let go with the game going on, every cabinet run whole (one_board::Game::tear_down): this board's frame ends its own again.
+    void let_go() { bus_.netboard().run_by(m3::LinkRunner::own); }
     Cabinets(const Cabinets&) = delete;
     Cabinets& operator=(const Cabinets&) = delete;
 
@@ -324,6 +326,7 @@ public:
         if (!r) return;
         auto word = [&](uint32_t a) { return uint32_t(ram[a]) << 24 | uint32_t(ram[a + 1]) << 16 | uint32_t(ram[a + 2]) << 8 | ram[a + 3]; };
         r->netboard = &netboard, r->making = true, r->working_at.clear(), r->game_at.clear();
+        netboard.run_by(m3::LinkRunner::made); // (its frames' ends this board's from here)
         for (uint32_t i = 0; i < kBlockWords; ++i) r->block[i] = word(kBlock + 4 * i);
         r->link.assign(ram.begin() + kLinkMemory, ram.begin() + kLinkMemory + kLinkBytes);
         r->link_vars.clear();
@@ -436,6 +439,7 @@ public:
     // From now its blocks come from its shadow (its link's own): none made here, no side runs.
     void stop_making(std::size_t seat) {
         settle();
+        if (Remote* r = find(seat); r && r->netboard) r->netboard->run_by(m3::LinkRunner::own);
         if (Remote* r = find(seat))
             r->making = false, r->shadowed = true, r->pending = ~0ull, r->camera.clear(), r->hand_back_asked = false, r->stop_after = 0,
             r->spoken = false, r->speak_asked = false;
@@ -2204,8 +2208,10 @@ inline void Cabinets::meet(uint64_t frame, uint64_t t) {
             for (uint32_t i = 0; i < kEntryWords; ++i) e[i] = bus_.read32(kWorkingRecord + 0x14 + 4 * i);
         while (entries_at_.size() > 8) entries_at_.erase(entries_at_.begin());
     }
+    bus_.netboard().run_by(m3::LinkRunner::leads); // (its frame's end: the made ones' with it, end_frame)
     for (Remote& r : remotes_) {
         if (!r.making) continue;
+        r.netboard->run_by(m3::LinkRunner::made);
         const uint64_t due = r.link_from && r.link_from < at ? r.link_from : at; // (link_early: sooner)
         if (r.written_frame != frame && t >= due) {
             {
@@ -2246,6 +2252,11 @@ inline void Cabinets::end_frame(uint64_t frame) {
         const Timer nb{netboard_seconds_, timer_depth_};
         r.netboard->end_frame();
     }
+    // (the simulated board: every cabinet run here come to the frame's meeting; now what each takes in there. The time
+    // is waits for the boards run whole on their own threads)
+    bus_.netboard().finish_frame();
+    for (Remote& r : remotes_)
+        if (r.making) r.netboard->finish_frame();
 }
 
 } // namespace tools::remote

@@ -3,7 +3,7 @@
 //
 //   gamerun <rom_dir> [--blocks N] [--text] [--dump-tile FILE] [--dump-textures FILE.png]
 //           [--dump-backup FILE] [--eeprom FILE]
-//           [--netboard sim|real] [--net-trace N] [--net-disasm FILE]
+//           [--netboard sim|real|compare] [--net-trace N] [--net-disasm FILE]
 //           [--screenshot FILE.png] [--shot-every N] [--press [B:]NAME@FRAME[:N]]...
 //           [--wav FILE.wav] [--probe X,Y@FRAME] [--quads]
 //           [--boards N] [--slice LINES] [--link-latency CYCLES] [--input-delay N] [--renderer software|gpu|compare]
@@ -60,7 +60,8 @@
 // noise; derived from the ROMs).
 //
 // The network board is its own 68000 running the firmware the game uploads
-// (m3::CommBoard); --netboard sim uses the simulation instead. --net-trace N
+// (m3::CommBoard); --netboard sim uses the simulation instead, compare the real one with the simulation compared
+// beside it at every read (tools/net_compare.hpp, docs/sim-board.md). --net-trace N
 // prints its first N accesses to the board's registers, --net-disasm writes
 // a disassembly of its RAM (the firmware; derived from the ROMs).
 //
@@ -248,6 +249,7 @@
 #include <unistd.h> // (getpid: GAMERUN_NET_EVENTS)
 #endif
 #include "net_arrivals.hpp" // (--net-arrivals: a reported game's timing)
+#include "net_compare.hpp" // (--netboard compare)
 #include "net_record.hpp"
 #include "report_lock.hpp"
 #include "player_report.hpp" // (GAMERUN_CRASH_DIR: tools::catch_crashes)
@@ -419,7 +421,7 @@ struct Options {
     uint32_t ram_dump_lo = 0, ram_dump_hi = 0;
     uint64_t ram_dump_from = 0, ram_dump_frames = 0;
     std::string watch_text; // --watch-text STRING
-    bool show_text = false, real_netboard = true, force_master = false, quads = false, midi_burst = false,
+    bool show_text = false, real_netboard = true, netboard_compare = false, force_master = false, quads = false, midi_burst = false,
          dma_instant = false, fog_over_nothing = false;
     std::size_t net_trace = 0;
     uint64_t music_hash = 0; // --music-hash N: each board's music board state hashed every N frames
@@ -620,6 +622,7 @@ struct Machine {
     std::size_t index;
     m3::Bus bus;
     m3::CommBoard* comm = nullptr;
+    tools::ComparedNetBoard* compared = nullptr; // (--netboard compare)
     // --rollback-probe: what rollback would cost, a frame at a time (its state saved,
     // how much of it changed since the frame before, a copy of it), and board 0's wall time.
     struct Probe {
@@ -1103,7 +1106,7 @@ void set_up_one_board(std::vector<std::unique_ptr<Machine>>& machines, const Opt
     for (std::size_t b : o.one_board_also) s.going.push_back(b);
     s.frame = o.one_board_frame;
     s.tasks = o.one_board_tasks, s.rules = o.one_board_auto, s.lookahead = o.one_board_lookahead;
-    s.master_lead = tools::one_board::master_lead(link_options(o));
+    s.master_lead = g_master_lead;
     s.shadow_from = o.one_board_shadow, s.hand_back_at = o.one_board_hand_back;
     s.keep_ram = o.one_board_shadow != 0 || o.one_board_auto || !o.one_board_camera;
     s.slice = o.slice;
@@ -1661,6 +1664,14 @@ public:
     static constexpr auto kWaitLimit = std::chrono::seconds(20);
     explicit BlockingRing(std::size_t boards) : inbox_(boards) {}
     std::unique_ptr<m3::NetLink> port(std::size_t i) { return std::make_unique<Port>(*this, i); }
+    // A board has stopped (the run's end): a wait for it gives up at once, not after kWaitLimit.
+    void close() {
+        {
+            std::lock_guard lock(mutex_);
+            closed_ = true;
+        }
+        changed_.notify_all();
+    }
     // Time spent waiting, by board (the stalls a late packet would be).
     std::vector<double> waited() {
         std::lock_guard lock(mutex_);
@@ -1683,12 +1694,13 @@ private:
             std::unique_lock lock(ring_.mutex_);
             auto& in = ring_.inbox_[i_];
             const auto start = std::chrono::steady_clock::now();
-            if (!ring_.changed_.wait_for(lock, kWaitLimit, [&] { return !in.empty(); })) {
+            if (!ring_.changed_.wait_for(lock, kWaitLimit, [&] { return !in.empty() || ring_.closed_; })) {
                 std::printf("sim link: board %zu waited %lld s for the previous cabinet's packet: given up (the link broke)\n", i_,
                             static_cast<long long>(kWaitLimit.count()));
                 std::fflush(stdout);
                 return {};
             }
+            if (in.empty()) return {}; // (closed)
             ring_.waited_[i_ % 4] += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             std::vector<uint8_t> p = std::move(in.front());
             in.pop_front();
@@ -1711,7 +1723,7 @@ private:
             by_distance.assign(n - 1, {});
             for (std::size_t d = 1; d < n; ++d) {
                 auto& from = ring_.table_[(i_ + n - d) % n];
-                if (!ring_.changed_.wait_for(lock, kWaitLimit, [&] { return from.count(seq) != 0; })) return false;
+                if (!ring_.changed_.wait_for(lock, kWaitLimit, [&] { return from.count(seq) != 0 || ring_.closed_; }) || !from.count(seq)) return false;
                 by_distance[d - 1] = from[seq];
             }
             ring_.table_[i_].erase(seq >= 2 ? seq - 2 : UINT64_MAX); // (each board takes its frame's before going on)
@@ -1729,6 +1741,7 @@ private:
     bool gather_ = std::getenv("SPIKEOUT_SIM_GATHER") != nullptr;
     std::vector<std::map<uint64_t, std::vector<uint8_t>>> table_ = std::vector<std::map<uint64_t, std::vector<uint8_t>>>(inbox_.size());
     double waited_[4] = {};
+    bool closed_ = false;
 };
 BlockingRing* g_blocking_ring = nullptr; // (--netboard sim with a state of linked boards)
 net::DirectRoom* g_direct_room = nullptr; // (--direct-host / --direct-join)
@@ -1765,7 +1778,10 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
         std::copy(o.board_backup[m.index].begin(), o.board_backup[m.index].end(), bus.backup_ram().begin());
     // (--netboard sim from a state of linked boards, saved with the real board: loaded into the real one, then handed
     // to the simulation, SimNetBoard::take_over)
-    const bool sim_takes_over = !o.real_netboard && ring && g_blocking_ring && (o.load_state || (m.linked && !m.linked->loaded.empty()));
+    // (a state saved with the simulated board, a network game's host's: loaded as it is)
+    const bool sim_takes_over = !o.real_netboard && ring && (g_blocking_ring || ring->meets()) && m.linked && !m.linked->loaded.empty() &&
+                                !tools::saved_with_sim(m.linked->loaded[m.index]);
+    const auto sim_port = [&] { return g_blocking_ring && !ring->meets() ? g_blocking_ring->port(m.index) : ring->port(m.index); };
     if (o.real_netboard || sim_takes_over) {
         auto board = std::make_unique<m3::CommBoard>(ring ? ring->port(m.index) : nullptr, link_options(o));
         m.comm = board.get();
@@ -1773,9 +1789,16 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
         m.comm->force_master = o.force_master;
         m.recording_host = o.link_record && static_cast<int>(m.index) == o.link_record_board;
         if (m.recording_host) bus.use_netboard(std::make_unique<RecordingNetBoard>(std::move(board), m.host_log));
+        else if (o.netboard_compare && g_blocking_ring)
+            bus.use_netboard(std::unique_ptr<m3::NetBoardDevice>(m.compared = new tools::ComparedNetBoard(
+                std::move(board), [i = m.index] { return g_blocking_ring->port(i); }, m.index, o.boards, [&m] { return m.timing.frames(); },
+                [&m] {
+                    const auto& r = m.bus.ram(); // (0x14002C: the nodes in the game)
+                    return uint32_t{r[0x14002C]} << 24 | uint32_t{r[0x14002D]} << 16 | uint32_t{r[0x14002E]} << 8 | r[0x14002F];
+                })));
         else bus.use_netboard(std::move(board));
     } else if (ring) {
-        bus.use_netboard(std::make_unique<m3::SimNetBoard>(ring->port(m.index)));
+        bus.use_netboard(std::make_unique<m3::SimNetBoard>(sim_port()));
     } else if (g_direct_room) {
         bus.use_netboard(tools::direct_netboard(*g_direct_room));
     }
@@ -1791,11 +1814,12 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
         m.loaded = true;
         std::printf("Loaded %s: frame %llu, block %08x\n", o.load_state ? o.load_state : "the host's state",
                     static_cast<unsigned long long>(m.timing.frames()), m.c.cpu.pc);
+        if (m.compared) m.compared->attach();
         if (sim_takes_over) {
             std::vector<uint8_t> host(0x10000), other(0x10000);
             m.comm->bank_view(true, host.data());
             m.comm->bank_view(false, other.data());
-            auto sim = std::make_unique<m3::SimNetBoard>(g_blocking_ring->port(m.index));
+            auto sim = std::make_unique<m3::SimNetBoard>(sim_port());
             uint32_t io_before[3], io_after[3];
             const uint32_t io_addr[3] = {0xC0010000, 0xC0010110, 0xC0010114}; // (I/O 0x00 IRQ 2 ack, 0x88, 0x8A status)
             for (int k = 0; k < 3; ++k) io_before[k] = m.comm->read32(io_addr[k]);
@@ -1935,7 +1959,7 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
                             static_cast<unsigned long long>(frame_here), line, ran_ms, meet_ms, waited);
             last_meeting = std::chrono::steady_clock::now();
             if (g_auto_board) g_auto_board->wait(m.index, waited + held_ms); // (--net-auto-board: a meeting's wait isn't this board's work, as the window)
-            if (g_net_rb && g_net_rb->rewind(m.index)) throw tools::rollback::Rewound{}; // (--net-rollback: gone back, with the others)
+            if (g_net_rb && g_net_rb->rewind(m.index)) tools::one_board::Game::went_back(m.ob), throw tools::rollback::Rewound{}; // (--net-rollback: gone back, with the others)
             if (m.rb.rewind) { // (--rollback-test: put back at the meeting, with the others)
                 m.rb.rewind = false;
                 throw Rewound{};
@@ -2829,11 +2853,11 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
                 std::printf("board %zu frame %llu: backup, %zu KB of changes, %zu KB whole (unpacked)\n", m.index,
                             (unsigned long long)at, sent.changes / 1024, sent.whole / 1024);
         };
-        if (o.netplay && m.index == o.local_seat && o.real_netboard &&
+        if (o.netplay && m.index == o.local_seat &&
             tools::net_frame::backup_due(*o.netplay, m.backups, *m.inputs, g_net_rb != nullptr, o.boards, m.index, frame))
             m.c.request_snapshot([backup_now, frame](uint32_t) { backup_now(frame); });
         // (a player joining in progress: every machine's copies of the boards as at its seat's frame, as the window)
-        if (o.netplay && o.real_netboard) {
+        if (o.netplay) {
             if (m.index == o.local_seat)
                 tools::net_frame::JoinBases::own_frame_end(*o.netplay, o.boards, o.local_seat, frame, *m.inputs, g_net_rb.get(), m.backups,
                                                            m.backup_bases, m.c, g_ring, board_walk);
@@ -2931,7 +2955,7 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
                                                                          frame, seats, parting, &g_one_board, &m.backups);
                     if (when == tools::net_frame::StateNow::later) { // (not final yet: sent once it is, answer_later)
                         tools::net_frame::later_state(*o.netplay, frame, seats, g_ring, m.index, board_walk, "net",
-                                                      !parting && o.real_netboard && !whole_states ? &m.backups : nullptr);
+                                                      !parting && !whole_states ? &m.backups : nullptr);
                         return;
                     }
                     if (when == tools::net_frame::StateNow::again) {
@@ -2939,7 +2963,7 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
                                     static_cast<unsigned long long>(frame));
                         return;
                     }
-                    if (!whole_states && tools::net_frame::state_by_backup(o.real_netboard, parting, aside_now, m.backups)) {
+                    if (!whole_states && tools::net_frame::state_by_backup(parting, aside_now, m.backups)) {
                         // (by backup to those that get them; whole to the rest)
                         const auto [by_backup, whole] = tools::net_frame::backup_or_whole(*o.netplay, seats);
                         if (!by_backup.empty()) {
@@ -3346,7 +3370,9 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
             // (the window's read, tools/net_frame.hpp; --rollback-force: none guessed; --rollback-sim: past its latency)
             // (one board here: a cabinet handed over to the module, which reads its frames around this one's)
             tools::net_frame::Read read;
-            read.guess = g_net_rb && (o.netplay || o.rb_sim_latency || g_arrivals) && frame >= g_rollback_from && g_rollback_end.may_guess(frame) && g_one_board.may_guess(frame);
+            const auto may_guess = [&] { return g_net_rb && (o.netplay || o.rb_sim_latency || g_arrivals) && frame >= g_rollback_from && g_rollback_end.may_guess(frame) && g_one_board.may_guess(frame); };
+            read.guess = may_guess();
+            if (g_net_rb && o.netplay) read.guess_now = may_guess;
             read.ahead = o.rb_sim_latency ? std::max<uint64_t>(12, o.rb_sim_latency + 4) : g_arrivals ? 12 : o.net_rollback; // (--net-arrivals: rollback's window, as network play's)
             read.quiet_ahead = tools::rollback::quiet_ahead(o.net_rollback_depth);
             read.keep = o.rb_frames ? o.rb_depth + 1 : g_arrivals ? 64 : o.rb_force_every || o.rb_sim_latency ? o.rb_force_depth + o.rb_sim_latency + 64 : g_net_rb ? std::max(o.net_rollback, o.net_rollback_depth) + 2 : o.one_board >= 0 ? 64 : 0;
@@ -3723,6 +3749,7 @@ void run_board(Machine& m, tools::Turns& turns) {
         turns.wait(m.index);
     } catch (const tools::Turns::Aborted& a) {
         m.why = "the game stopped: " + a.reason;
+        if (g_blocking_ring) g_blocking_ring->close();
         turns.finish(m.index);
         return;
     }
@@ -3752,6 +3779,7 @@ void run_board(Machine& m, tools::Turns& turns) {
                     resume = true;
                     continue;
                 }
+                if (g_blocking_ring) g_blocking_ring->close();
                 turns.finish(m.index);
                 return;
             }
@@ -3797,6 +3825,7 @@ void run_board(Machine& m, tools::Turns& turns) {
     std::printf("board %zu: its run ended at frame %llu: %s\n", m.index, static_cast<unsigned long long>(m.timing.frames()),
                 m.why.c_str());
     std::fflush(stdout);
+    if (g_blocking_ring) g_blocking_ring->close();
     turns.finish(m.index);
 }
 
@@ -3821,6 +3850,7 @@ void run(Machine& m, tools::Turns& turns) {
     tools::one_board::Game::stopped(m.ob);
     std::printf("board %zu: its run ended at frame %llu: %s\n", m.index, static_cast<unsigned long long>(m.timing.frames()), m.why.c_str());
     std::fflush(stdout);
+    if (g_blocking_ring) g_blocking_ring->close();
     turns.finish(m.index);
 }
 
@@ -3888,6 +3918,7 @@ void stand_in(Machine& m, tools::Turns& turns, const std::vector<HostCall>& log,
     m.why = "stood in: " + std::to_string(log.size()) + " calls replayed, " + std::to_string(reads) + " reads, " +
             std::to_string(differed) + " read differently" +
             (differed ? " (the first at main cycle " + std::to_string(first) + ")" : std::string());
+    if (g_blocking_ring) g_blocking_ring->close();
     turns.finish(m.index);
 }
 
@@ -3948,6 +3979,7 @@ void stand_in_blocks(Machine& m, tools::Turns& turns, const std::vector<HostCall
     }
     m.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     m.why = "stood in from blocks: " + std::to_string(blocks.size() - 1) + " frames, " + std::to_string(written) + " writes";
+    if (g_blocking_ring) g_blocking_ring->close();
     turns.finish(m.index);
 }
 
@@ -4102,6 +4134,7 @@ void made_blocks(Machine& m, tools::Turns& turns, uint64_t write_at, uint32_t sl
             nb.sync(t);
             if (turns.alone(m.index)) {
                 m.why = "dropped; " + std::to_string(made) + " blocks made" + (m.why.empty() ? std::string() : "; " + m.why);
+                if (g_blocking_ring) g_blocking_ring->close();
                 turns.finish(m.index);
                 return;
             }
@@ -4214,6 +4247,8 @@ void report(Machine& m, const Options& o) {
                     counts.longest_ms, static_cast<unsigned long long>(counts.resent));
         g_direct_room->leave();
     }
+    if (m.compared) m.compared->report();
+    if (g_ring && g_ring->meets()) std::printf("Sim link: board %zu waited %.1f ms in all at the frames' ends\n", m.index, g_ring->meet_wait_ms(m.index));
     if (g_blocking_ring && m.index < 4)
         std::printf("Sim link: board %zu waited %.2f s for the others' packets\n", m.index, g_blocking_ring->waited()[m.index]);
     if (o.replay && m.index == 0)
@@ -4866,7 +4901,11 @@ int main(int argc_given, char** argv_given) {
             o.net_seats = static_cast<uint8_t>(std::clamp<unsigned long>(std::strtoul(argv[++i], nullptr, 0), 2, net::kMaxSeats));
         else if (arg == "--text") o.show_text = true;
         else if (arg == "--watch-text" && i + 1 < argc) o.watch_text = argv[++i];
-        else if (arg == "--netboard" && i + 1 < argc) o.real_netboard = std::string(argv[++i]) == "real";
+        else if (arg == "--netboard" && i + 1 < argc) {
+            const std::string which = argv[++i];
+            o.netboard_compare = which == "compare"; // (the real one, with the simulated one beside it: tools/net_compare.hpp)
+            o.real_netboard = which == "real" || o.netboard_compare;
+        }
         else if (arg == "--net-trace" && i + 1 < argc) o.net_trace = std::strtoull(argv[++i], nullptr, 0);
         else if (arg == "--music-hash" && i + 1 < argc) o.music_hash = std::strtoull(argv[++i], nullptr, 0);
         else if (arg == "--net-disasm" && i + 1 < argc) o.net_disasm = argv[++i];
@@ -5168,10 +5207,10 @@ int main(int argc_given, char** argv_given) {
         else o.dir = nullptr, i = argc;
     }
     g_input_delay = o.input_delay;
-    g_master_lead = tools::one_board::master_lead(link_options(o));
+    g_master_lead = o.real_netboard ? tools::one_board::master_lead(link_options(o)) : 0;
     if (!o.dir) {
         std::fprintf(stderr, "usage: gamerun <rom_dir> [--blocks N] [--text] [--dump-tile FILE]\n"
-                             "               [--netboard sim|real] [--net-trace N] [--net-disasm FILE]\n"
+                             "               [--netboard sim|real|compare] [--net-trace N] [--net-disasm FILE]\n"
                              "               [--screenshot FILE.png] [--shot-every N] [--wav FILE.wav]\n"
                              "               [--probe X,Y@FRAME] [--quads] [--midi-burst] [--dma-instant]\n"
                              "               [--sound-volume N] [--music-volume N]\n"
@@ -5538,6 +5577,7 @@ int main(int argc_given, char** argv_given) {
         // it runs them (made by side runs, or whole: then always the same); a spectator sends none)
         netplay->node_check().set(start->seats, o.net_spectate ? ~std::size_t{0} : o.local_seat);
         netplay->node_check().set_making(true);
+        netplay->node_check().set_one_a_frame(!o.real_netboard);
         if (o.net_rollback) // (our own nodes sent once their frames are settled: none from a run on guesses)
             netplay->node_check().set_settled(
                 // (the table itself, NetPlay's own (it outlives the session), not through the boards: on the network thread,
@@ -5771,7 +5811,11 @@ int main(int argc_given, char** argv_given) {
         ring = std::make_unique<m3::LinkRing>(o.boards);
         g_ring = ring.get();
         static std::unique_ptr<BlockingRing> blocking;
-        if (!o.real_netboard && o.parallel) blocking = std::make_unique<BlockingRing>(o.boards), g_blocking_ring = blocking.get();
+        // (--netboard sim: the boards meet at each frame's end, as in network play; SPIKEOUT_SIM_BLOCKING=1 or _GATHER=1:
+        // by packets waited for, as Arcade link's and before 2026-12-23, to compare)
+        const bool packets = std::getenv("SPIKEOUT_SIM_BLOCKING") || std::getenv("SPIKEOUT_SIM_GATHER");
+        if (!o.real_netboard && o.parallel && !packets) ring->set_meets(true);
+        else if ((!o.real_netboard || o.netboard_compare) && o.parallel) blocking = std::make_unique<BlockingRing>(o.boards), g_blocking_ring = blocking.get();
         // (tests: ONEBOARD_SENDS=B:FROM:TO prints board B's packets taken in and sent (as the ring's exchange passes them
         // on, numbered by it) from FROM to TO, with a hash of each)
         if (const char* spec = std::getenv("ONEBOARD_SENDS")) {
@@ -5934,6 +5978,7 @@ int main(int argc_given, char** argv_given) {
     };
     std::unique_ptr<tools::Turns> turns_ptr = make_turns();
     g_one_board.set_turns(turns_ptr.get()); // (one board: a shadow's hand-back waited for at the meetings)
+    if (parallel) turns_ptr->set_ring(ring.get());
     // The GPU (--renderer gpu or compare), without a window; the boards take
     // turns, so they share it.
 #ifdef SPIKEOUT_GPU
@@ -6191,6 +6236,7 @@ int main(int argc_given, char** argv_given) {
         g_rollback_end.clear(), g_catching_up = true, g_watching = true, g_rollback_from = ~0ull;
     turns_ptr = make_turns();
     g_one_board.set_turns(turns_ptr.get());
+    if (parallel) turns_ptr->set_ring(ring.get());
     std::printf("net: running on from the host's frame %llu again\n", static_cast<unsigned long long>(*resync->state_frame));
   }
 

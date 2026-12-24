@@ -298,6 +298,11 @@ public:
     explicit Turns(std::size_t boards, bool parallel = false, std::function<void()> between = {})
         : done_(boards, false), parallel_(parallel), between_(std::move(between)) {}
     std::size_t boards() const { return done_.size(); }
+    // The ring whose simulated boards meet at each frame's end (m3::LinkRing::set_meets): told of a board's stop too.
+    void set_ring(m3::LinkRing* ring) {
+        ring_ = ring;
+        if (ring_) ring_->begin();
+    }
     // Whether board i is the only one still running.
     bool alone(std::size_t i) {
         std::lock_guard lock(mutex_);
@@ -329,6 +334,7 @@ public:
             aborted_ = true, reason_ = std::move(reason);
             round_.fetch_add(1, std::memory_order_release); // (those spinning at the barrier let go too)
         }
+        if (ring_) ring_->close();
         changed_.notify_all();
     }
     bool aborted() {
@@ -385,6 +391,7 @@ public:
         wait(i);
     }
     void finish(std::size_t i) {
+        if (ring_) ring_->leave(i);
         {
             std::lock_guard lock(mutex_);
             done_[i] = true;
@@ -424,6 +431,7 @@ private:
     std::atomic<bool> aborted_{false}; // (abort: set with the lock held, read without it at each meeting)
     std::string reason_;
     std::function<void()> between_;
+    m3::LinkRing* ring_ = nullptr;
     std::size_t arrived_ = 0; // parallel: at the barrier this round
     std::atomic<uint64_t> round_{0};
     std::size_t sleepers_ = 0; // (boards asleep at the barrier, no longer spinning)
@@ -461,6 +469,13 @@ constexpr uint64_t kLinkSettingFrames = 3000;
 // (m3::LinkRing::cut_state), written once every board has saved and all
 // are stopped: at the slices' meeting when running at once, else by the
 // last board to save (the others waiting their turn).
+// Whether a board's state (LinkedState::loaded) was saved with the simulated network board: the name its part starts with
+// (SimNetBoard::state).
+inline bool saved_with_sim(const std::vector<uint8_t>& state) {
+    static constexpr char kName[] = "simnetboard"; // (its end's zero too)
+    return std::search(state.begin(), state.end(), std::begin(kName), std::end(kName)) != state.end();
+}
+
 struct LinkedState {
     m3::LinkRing* ring = nullptr;
     std::string path;

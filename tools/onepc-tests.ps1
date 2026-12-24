@@ -13,17 +13,24 @@
 # machine's real board; the other shadow tests build theirs from the staying board's state, an approximation that
 # can't know the other board's CPU timing); once, or after a change that moves the game.
 # Outputs go to build/onepc/tests. Run from PowerShell with the toolchain's PATH (CLAUDE.md).
-param([string[]]$Only, [switch]$Prepare, [string]$Exe)
+# -Netboard sim: on the simulated network board (docs/sim-board.md): the boards at once, each run against every cabinet whole
+# on that board too (its own reference run beside it), a few runs at a time. -Data: where build/onepc's and build/linkstudy's states are.
+param([string[]]$Only, [switch]$Prepare, [string]$Exe, [ValidateSet('real', 'sim')][string]$Netboard = 'real', [string]$Data = 'build')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 $exe = if ($Exe) { $Exe } elseif (Test-Path build/gamerun.exe) { 'build/gamerun.exe' } else { 'build/gamerun' }
-$roms = 'build/roms/spikeofe'
-$dir = 'build/onepc'
-$out = "$dir/tests"
+$roms = "$Data/roms/spikeofe"
+$dir = "$Data/onepc"
+$sim = $Netboard -eq 'sim'
+$out = if ($sim) { 'build/onepc/tests-sim' } elseif ($Data -eq 'build') { "$dir/tests" } else { 'build/onepc/tests' }
 New-Item -ItemType Directory -Force $out | Out-Null
 $presses = (Get-Content -Raw tools/onepc-mash-presses.txt).Trim() -split '\s+'
-$common = @('--boards', '2', '--no-sound', '--no-2d')
+$board = if ($sim) { @('--parallel', '--netboard', 'sim') } else { @() }
+$common = @('--boards', '2', '--no-sound', '--no-2d') + $board
+$most = [math]::Max(2, [int]([Environment]::ProcessorCount / 3)) # (runs at a time)
+function Room { while (@(Get-Job -State Running).Count -ge $most) { Start-Sleep -Milliseconds 200 } }
+$simRefs = @{}
 
 if ($Prepare) {
     # (--one-board with a frame never reached: its hooks only, and every frame's RAM hash printed)
@@ -74,28 +81,46 @@ $tests = @(
     @('four-seat4-auto', 'four',       1400000000, 0, @('--one-board', '3@8100', '--one-board-auto'))
 )
 $have = Test-Path "$dir/cam3.rec"
-$four = 'build/linkstudy/four2/four-8000.state'
+$four = "$Data/linkstudy/four2/four-8000.state"
 $run = {
     param($root, $exe, $roms, $opts, $file)
+    $limit = 300
     Set-Location $root
-    (Measure-Command { & $exe $roms @opts > $file }).TotalSeconds
+    # (a run standing still: stopped at the limit and said, never waited for for good nor its frames so far called the same)
+    $since = Get-Date
+    $p = Start-Process $exe -ArgumentList (@($roms) + $opts) -RedirectStandardOutput $file -NoNewWindow -PassThru
+    if (-not $p.WaitForExit($limit * 1000)) { $p.Kill(); $p.WaitForExit(); Add-Content $file "`nSTUCK: stopped after $limit s" }
+    ((Get-Date) - $since).TotalSeconds
 }
 $running = @()
 $fourRef = $null
 foreach ($t in $tests) {
     if ($Only -and $Only -notcontains $t[0]) { continue }
+    if ($sim) { # (the camera recording and slave-apart's state are of real-board runs, whose frames differ: the cabinet's own camera)
+        if ($t[4] -contains '--one-board-shadow-state') { continue }
+        $at = [array]::IndexOf($t[4], '--one-board-camera')
+        if ($at -ge 0) { $t[4] = @(for ($k = 0; $k -lt $t[4].Count; $k++) { if ($k -ne $at -and $k -ne $at + 1) { $t[4][$k] } }) }
+    }
     if (-not $have -and $t[4] -contains '--one-board-camera') { continue } # (its camera recording: an older test's)
     if ($t[1] -eq 'four') {
         if (-not (Test-Path $four)) { continue }
-        $base = @('--boards', '4', '--no-sound', '--no-2d', '--load-state', $four, '--blocks', $t[2])
+        $base = @('--boards', '4', '--no-sound', '--no-2d', '--load-state', $four, '--blocks', $t[2]) + $board
         if (-not $fourRef) { $fourRef = Start-Job -ArgumentList $root, $exe, $roms, ($base + @('--one-board', '3@99999999')), "$out/four-ref.txt" $run }
+        Room
         $job = Start-Job -ArgumentList $root, $exe, $roms, ($base + $t[4]), "$out/$($t[0]).txt" $run
         $running += [pscustomobject]@{ Test = $t; Job = $job; Ref = $fourRef; RefFile = "$out/four-ref.txt" }
         continue
     }
     $extra = if ($t.Count -gt 5) { $t[5] } else { @() }
     $base = $common + @('--load-state', "$dir/$($t[1]).state", '--blocks', $t[2]) + $presses + $extra
+    Room
     $job = Start-Job -ArgumentList $root, $exe, $roms, ($base + $t[4]), "$out/$($t[0]).txt" $run
+    if (-not $extra) { # (one reference a state and length, by this build: a saved one went out of date unseen, 2026-12-23)
+        $key = "ref-$($t[1])-$($t[2])"
+        if (-not $simRefs[$key]) { Room; $simRefs[$key] = Start-Job -ArgumentList $root, $exe, $roms, ($base + @('--one-board', '1@99999999')), "$out/$key.txt" $run }
+        $running += [pscustomobject]@{ Test = $t; Job = $job; Ref = $simRefs[$key]; RefFile = "$out/$key.txt" }
+        continue
+    }
     $ref = if ($extra) { Start-Job -ArgumentList $root, $exe, $roms, ($base + @('--one-board', '1@99999999')), "$out/$($t[0])-ref.txt" $run }
     $running += [pscustomobject]@{ Test = $t; Job = $job; Ref = $ref; RefFile = $(if ($ref) { "$out/$($t[0])-ref.txt" } else { "$dir/mash.txt" }) }
 }
@@ -145,5 +170,6 @@ foreach ($r in $running) {
     '{0,-16} {1,4}s  board {2}: {3} of {4} frames the same, {5}.  {6}' -f $name, $secs, $stay, $same, $both, $verdict, $notes
     $faults = @(& "$PSScriptRoot/faults-check.ps1" -Files $file -Name $name) # (tools/faults.hpp)
     if ($faults.Count) { $faults; $failed++ }
+    if (Select-String -Path $file, $r.RefFile -Pattern '^STUCK' -Quiet) { "  ${name}: STUCK (it or its reference)"; $failed++ }
 }
 if ($failed) { "$failed run(s) not the same"; exit 1 }

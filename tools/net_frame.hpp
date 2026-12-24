@@ -96,6 +96,7 @@ private:
 // frames that may run again keep theirs (`keep` back). Nothing: the table closed (the game ends).
 struct Read {
     bool guess = false;       // (rollback, past its first frame, and no switch of one board's around this frame)
+    std::function<bool()> guess_now{}; // (`guess` asked again: a player gone quiet while waited for here)
     uint64_t ahead = 0;       // (rollback's guess window for a player heard from)
     uint64_t quiet_ahead = 0; // (and for one gone quiet: rollback::quiet_ahead of its history)
     uint64_t keep = 0;        // (the frames kept in the table behind this one)
@@ -103,7 +104,11 @@ struct Read {
 
 inline std::optional<InputTable::Inputs> read_inputs(InputTable& table, std::size_t index, uint64_t frame, const Read& r) {
     bool guessed = false;
-    const auto got = r.guess ? table.guess(index, frame, r.ahead, guessed, r.quiet_ahead) : table.wait(index, frame);
+    std::optional<InputTable::Inputs> got;
+    bool guess = r.guess;
+    if (!guess && r.guess_now) // (else a player vanishing just then held this machine until dropped, ~3 s: net-cases g47o, 2026-12-24)
+        if (got = table.wait_unless_quiet(index, frame); !got) guess = r.guess_now();
+    if (!got) got = guess ? table.guess(index, frame, r.ahead, guessed, r.quiet_ahead) : table.wait(index, frame);
     if (got && frame > r.keep) table.forget_before(index, frame - r.keep);
     return got;
 }
@@ -403,8 +408,7 @@ inline std::pair<std::vector<uint8_t>, std::vector<uint8_t>> backup_or_whole(Net
 // spectator) stood 0.5 s at each leave (net-cases g16o). Its backup (the pages changed since the last, ~0.7 MB) as any
 // shadow's. Not a player stepping aside (it stays: its seat taken again later, as before), and not while a backup is kept
 // for an earlier request (backup::Maker::keep: the backups in frame order; whole then, as before).
-inline bool state_by_backup(bool real_netboard, bool parting, bool aside, const backup::Maker& backups) {
-    if (!real_netboard) return false;
+inline bool state_by_backup(bool parting, bool aside, const backup::Maker& backups) {
     if (!parting) return true;
     return !aside && !backups.has_kept();
 }
@@ -1786,9 +1790,9 @@ struct OneBoardSetUp {
     std::size_t local = 0;                // the board that stays (this machine's; a spectator's: the watched seat's)
     uint32_t slice = 8;                   // lines between the boards' meetings
     m3::LinkRing* ring = nullptr;
-    // A board whose player went without a parting, and a spectator's shadows: a backup run on here (the real network
-    // board only, the ROM set at hand): the link and bus settings this machine's boards have.
-    bool real_netboard = true;
+    // A board whose player went without a parting, and a spectator's shadows: a backup run on here (the ROM set at
+    // hand): the network board, link and bus settings this machine's boards have.
+    bool real_netboard = true; // (else the simulated one, docs/sim-board.md)
     const m3::RomSet* roms = nullptr;
     m3::CommBoardOptions link{};
     std::function<void(m3::Bus&)> configure{};
@@ -1815,7 +1819,7 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
     s.frame = stays.timing.frames();
     s.tasks = s.rules = true;
     s.slice = u.slice;
-    s.master_lead = one_board::master_lead(u.link);
+    s.master_lead = u.real_netboard ? one_board::master_lead(u.link) : 0; // (the simulated boards' exchange: every cabinet's part of one frame, level)
     s.net = true;
     // (a shadow from the other machine's real board, asked of it: docs/netplay.md)
     NetPlay* net = &u.net;
@@ -1883,13 +1887,19 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
     };
     // (a board whose player went without a parting: its last backup run on here, the packets to each board and its
     // player's inputs kept since its backup for that: tools::backup)
-    if (u.real_netboard && u.roms) {
+    if (u.roms) {
         s.backup_frame = [net](std::size_t seat) { return net->keeper().frame(seat); };
         s.replay = [net, tag, roms = u.roms, link = u.link, configure = u.configure, slice = u.slice, spectating = u.spectating,
-                    each = u.replay_frame](std::size_t seat, uint64_t until,
+                    each = u.replay_frame, simulated = !u.real_netboard](std::size_t seat, uint64_t until,
                                            std::function<bool(uint64_t)> live) -> std::optional<one_board::RemoteBoard> {
             // (a spectator: the newest of the backups kept at or before the frame: its players' are taken ahead of it)
-            const backup::Copy copy = spectating ? net->keeper().copy_for(seat, until) : net->keeper().copy(seat);
+            const backup::Copy copy = net->keeper().use(seat, spectating ? std::optional<uint64_t>(until) : std::nullopt);
+            struct Done { // (its packets and inputs since kept till here)
+                backup::Keeper& keeper;
+                std::size_t seat;
+                const backup::Copy& copy;
+                ~Done() { if (copy.valid()) keeper.done_with(seat, copy); }
+            } done{net->keeper(), seat, copy};
             if (!copy.valid() || copy.frame > until) {
                 std::printf("%s: board %zu: no backup of it at or before frame %llu here\n", tag, seat, (unsigned long long)until);
                 return std::nullopt;
@@ -1900,7 +1910,7 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
                              [](recomp::Context& c) { m3::games::install_spikeout_hooks(c); }, slice, copy,
                              net->keeper().log(seat),
                              [net, seat](uint64_t frame) { return net->keeper().inputs(seat, frame); }, std::move(live),
-                             std::move(each_frame)};
+                             std::move(each_frame), simulated ? std::optional<std::size_t>(seat) : std::nullopt};
             try {
                 const SlowPlay::OneOff one_off; // (this PC slow meanwhile on purpose: not a slow player)
                 auto result = r.run(until);
@@ -1913,9 +1923,13 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
                 return std::nullopt;
             }
         };
+        if (u.ring && !u.real_netboard) // (what each other board takes in at a frame's end: one packet, every cabinet's part)
+            u.ring->on_table([net, local = u.local](std::size_t to, uint64_t seq, uint64_t at, const std::vector<uint8_t>& data) {
+                if (to != local) net->keeper().packet(to, seq, at, data);
+            });
         if (u.ring)
-            u.ring->on_departure([net](std::size_t to, uint64_t seq, uint64_t at, const std::vector<uint8_t>& data) {
-                net->keeper().packet(to, seq, at, data);
+            u.ring->on_departure([net, log = u.real_netboard](std::size_t to, uint64_t seq, uint64_t at, const std::vector<uint8_t>& data) {
+                if (log) net->keeper().packet(to, seq, at, data);
                 net->node_check().departed(to, seq, at, data);
             });
         s.record_fix = [net](std::size_t seat, remote::Block& next, uint32_t rec) { net->node_check().fix_record(seat, next, rec); };
@@ -1948,10 +1962,12 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
         s.settled = [table, boards, own = u.spectating ? ~std::size_t{0} : u.local](uint64_t frame) {
             return table->all_set(frame, boards, own) && table->wrong_from() > frame;
         };
+        s.final_here = [settled = s.settled, rb](uint64_t frame) { return !rb->redoing(frame) && settled(frame); };
         s.part_whole = [rb](std::size_t board, bool whole, uint64_t frame) { rb->set_active(board, whole, frame); };
         s.hold_parts = [rb] { return std::unique_lock<std::mutex>(rb->parts_lock()); };
         s.rewound = [rb](std::size_t board) { return rb->rewound_to(board); };
         s.pin = [rb](uint64_t frame) { rb->pin(frame); };
+        s.any_quiet = [table, boards] { return table->any_quiet(boards); };
         s.has_board = [net](std::size_t seat, uint64_t frame, uint32_t ms) {
             return net->has_board(static_cast<uint8_t>(seat), frame, std::chrono::milliseconds(ms));
         };
@@ -1965,9 +1981,9 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
                 const char* v = std::getenv("NODE_CORRECT");
                 return v && v[0] == '1';
             }();
-            s.speakable = [net](std::size_t seat) {
+            s.speakable = [net, second = u.real_netboard ? uint64_t{3 * 60} : uint64_t{60}](std::size_t seat) {
                 const uint64_t now = net->node_check().last_seq(seat);
-                return now != 0 && net->node_check().hearing(seat, now, 3 * 60);
+                return now != 0 && net->node_check().hearing(seat, now, second);
             };
             s.on_spoken = [net, rb](std::size_t seat, bool on) {
                 net->node_check().set_spoken(seat, on);

@@ -401,7 +401,7 @@ public:
             if (p.put_back && p.kept.count(back)) p.put_back(p.kept.at(back).get());
             p.kept.erase(p.kept.upper_bound(back), p.kept.end());
             p.rewind = true;
-            p.quiet_through = frame;
+            p.quiet_through = std::max(p.quiet_through, frame); // (gone back again while catching up: those past `frame` were drawn and heard too)
         }
         m3::State load(std::vector<uint8_t>(cuts_.at(back)));
         ring_->cut_state(load);
@@ -410,7 +410,11 @@ public:
             // (before the wrong guess is cleared below: until the boards are back where they were, the frames after
             // `back` are still as run on guesses (redoing): the table alone would call them settled meanwhile)
             std::lock_guard guard(catch_lock_);
-            catch_t0_ = t0, catch_to_ = frame, catch_back_ = back, catching_ = true; // (quiet(): the time from here to the frame after `frame`)
+            // (gone back again before back where it was: still catching up to that first frame. To `frame` only, the frames past it
+            // counted as run again already, their packets of the first run, on guesses, sent as final: the wrong real packets left
+            // in g24, g36, always a far player's, 2026-12-23; and they were drawn and heard twice)
+            if (!catching_) catch_t0_ = t0, catch_to_ = frame;
+            catch_to_ = std::max(catch_to_, frame), catch_back_ = back, catching_ = true; // (quiet(): the time from the first to the frame after it)
             frames_again_ += frame - back;
         }
         table_.forget_guesses_after(back); // (and the wrong guesses after `back`: one before it, found meanwhile, kept)

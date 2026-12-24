@@ -10,7 +10,7 @@
 # player hosts the room from then on, and the spectator goes on through it. leave: the same, the host leaving
 # with a goodbye (--net-leave-at 2500). Outputs go to build/spectate. Run from PowerShell with the
 # toolchain's PATH (CLAUDE.md).
-param([string[]]$Only)
+param([string[]]$Only, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -19,7 +19,8 @@ $out = 'build/spectate'
 New-Item -ItemType Directory -Force $out | Out-Null
 $poweron = @('--poke', '0:10019E=1@0:2000', '--poke', '1:10019E=2@0:2000', '--press', '0:coin@1200', '--press', '0:start@1300',
     '--press', '0:beat@1700', '--press', '1:coin@2600', '--press', '1:start@2700', '--press', '1:beat@3300', '--press', '1:beat@3650')
-$common = @('build/roms/spikeofe', '--no-sound', '--no-2d', '--input-delay', '2', '--frame-hashes', '--clock', '1000000000', '--blocks', '400000000000') + $poweron
+$roms = if (Test-Path 'build/roms/spikeofe') { 'build/roms/spikeofe' } else { 'Z:\Emu\spikeout-recomp\build\roms\spikeofe' }
+$common = @($roms, '--netboard', $Netboard, '--no-sound', '--no-2d', '--input-delay', '2', '--frame-hashes', '--clock', '1000000000', '--blocks', '400000000000') + $poweron
 # (a spectator on one board, as the window's: the other cabinet held whole until the game is calm, then made from its
 # player's buttons and, where that can't follow, its player's backups run on here)
 $oneboard = @('--net-one-board', '100', '--one-board-auto', '--one-board-held')

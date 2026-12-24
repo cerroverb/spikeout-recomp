@@ -1216,7 +1216,7 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
             auto_board.wait(index, waited + held_ms); // (Auto: not this board's work)
             if (meet_timing) // (SPIKEOUT_NET_DEBUG: the module's link runs at the meetings, and the meetings' waits)
                 meet_ms += std::chrono::duration<double, std::milli>(passing - met).count(), pass_ms += waited;
-            if (shared.rollback && shared.rollback->rewind(index)) throw tools::rollback::Rewound{}; // (gone back, with the others)
+            if (shared.rollback && shared.rollback->rewind(index)) tools::one_board::Game::went_back(part), throw tools::rollback::Rewound{}; // (gone back, with the others)
         }
     };
     // Board 0 paces them all to the Model 3's refresh: it holds each finished
@@ -1725,11 +1725,11 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
             const auto backup_now = [&, board_walk](uint64_t at, const std::vector<uint8_t>& must = {}) {
                 tools::net_frame::backup_now(*shared.netplay, shared.backups, shared.backup_bases, shared.boards, index, shared.ring, at, board_walk, must);
             };
-            if (index == shown && shared.real_netboard &&
+            if (index == shown &&
                 tools::net_frame::backup_due(*shared.netplay, shared.backups, *shared.inputs, shared.rollback != nullptr, shared.boards, index, frame))
                 c.request_snapshot([backup_now, frame](uint32_t) { backup_now(frame); });
             // (a player joining in progress: every machine's copies of the boards as at its seat's frame, as gamerun)
-            if (shared.real_netboard) {
+            {
                 if (index == shown)
                     tools::net_frame::JoinBases::own_frame_end(*shared.netplay, shared.boards, shown, frame, *shared.inputs,
                                                                shared.rollback.get(), shared.backups, shared.backup_bases, c, shared.ring, board_walk);
@@ -1751,7 +1751,8 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
                 auto& session = shared.netplay->session();
                 const bool playing = !shared.spectating && !shared.catching_up && !shared.rollback_end.ending() && !shared.to_seat && session.seated() && !session.stepped_aside();
                 const bool alone_now = one_board && shared.one_board_frame != ~0ull;
-                const bool board_left = shared.one_board == Shared::OneBoard::automatic && !alone_now && !shared.one_board_wanted &&
+                // (one_board: none with --net-every-board: nothing to wait for there)
+                const bool board_left = one_board && shared.one_board == Shared::OneBoard::automatic && !alone_now && !shared.one_board_wanted &&
                                         auto_board.may_switch();
                 const double ran = alone_now ? auto_board.last_work_ms(shown) : auto_board.busiest_last_ms();
                 const auto room = shared.netplay->room_frame(shown);
@@ -1796,11 +1797,11 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
                                                                              &shared.backups);
                         if (when == tools::net_frame::StateNow::later) { // (not final yet: sent once it is, answer_later)
                             tools::net_frame::later_state(*shared.netplay, frame, seats, shared.ring, index, board_walk, "spikeout",
-                                                          !parting && shared.real_netboard ? &shared.backups : nullptr);
+                                                          !parting ? &shared.backups : nullptr);
                             return;
                         }
                         if (when == tools::net_frame::StateNow::again) return;
-                        if (tools::net_frame::state_by_backup(shared.real_netboard, parting, aside_now, shared.backups)) {
+                        if (tools::net_frame::state_by_backup(parting, aside_now, shared.backups)) {
                             // (by backup to those that get them; whole to the rest)
                             const auto [by_backup, whole] = tools::net_frame::backup_or_whole(*shared.netplay, seats);
                             if (!by_backup.empty()) {
@@ -2105,7 +2106,9 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
             // (one board: no guesses around a switch between side runs and whole, Game::may_guess; rollback: the frames
             // it may run again keep theirs)
             tools::net_frame::Read read;
-            read.guess = shared.rollback && frame >= shared.rollback_from && shared.rollback_end.may_guess(frame) && (!one_board || one_board->may_guess(frame));
+            const auto may_guess = [&] { return shared.rollback && frame >= shared.rollback_from && shared.rollback_end.may_guess(frame) && (!one_board || one_board->may_guess(frame)); };
+            read.guess = may_guess();
+            if (shared.rollback) read.guess_now = may_guess;
             read.ahead = shared.rollback_frames, read.quiet_ahead = tools::rollback::quiet_ahead(shared.rollback_depth);
             read.keep = shared.rollback ? shared.rollback_depth + 2 : 0;
             if (shared.net_rec.open()) read.keep = std::max<uint64_t>(read.keep, 16); // (the recording reads them a little later)
@@ -3637,6 +3640,7 @@ int main(int argc, char** argv) {
         if (boards > 1) ring = std::make_unique<m3::LinkRing>(boards);
         shared.ring = ring.get();
         if (shared.netplay) { // network play: the boards at once, the link's packets a slice late (as gamerun --parallel)
+            ring->set_meets(!shared.real_netboard); // (--netboard sim, a test switch: docs/sim-board.md)
             ring->set_deferred(true);
             ring->set_latency((recomp::FrameTiming().frame_cycles() * kTurnLines + recomp::FrameTiming::kLines - 1) /
                               recomp::FrameTiming::kLines);
@@ -3644,6 +3648,7 @@ int main(int argc, char** argv) {
             // run here; one board's set-up adds the backups' keeper to the same hook; a spectator sends none)
             shared.netplay->node_check().set(boards, shared.spectating ? ~std::size_t{0} : shared.local);
             shared.netplay->node_check().set_making(true);
+            shared.netplay->node_check().set_one_a_frame(!shared.real_netboard);
             // (with rollback, our own nodes sent once their frames are settled: none from a run on guesses)
             shared.netplay->node_check().set_settled(
                 [&shared, boards](uint64_t frame) {
@@ -3754,6 +3759,8 @@ int main(int argc, char** argv) {
         shared.auto_board = std::make_unique<tools::net_frame::AutoBoard>(); // (Auto: measured anew, this start)
         shared.one_board_parts = {}, shared.one_board_wanted = false, shared.one_board_back = false, shared.one_board_frame = ~0ull;
         shared.backup_bases.clear(); // (every machine sent its whole first again)
+        if (shared.netplay) turns->set_ring(ring.get());
+        // (the simulated network board: every board only, for now)
         if (shared.netplay && shared.one_board != Shared::OneBoard::never && boards >= 2) { // (a spectator's too: by its power)
             shared.one_board_game = std::make_unique<tools::one_board::Game>();
             shared.one_board_game->set_turns(turns.get()); // (a shadow's hand-back waited for at the meetings)

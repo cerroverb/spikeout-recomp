@@ -230,6 +230,7 @@ public:
             const uint64_t last_frames = ended ? 0 : ::net::kDropHeld;
             table_.hold_from(seat, frame, {}, last_frames);
             keeper_.hold_from(seat, frame, last_frames);
+            node_check_.seat_ended(seat); // (after its inputs are set: its guessed packets' frames settle from here)
             {
                 std::lock_guard guard(lock_);
                 gone_.push_back({seat, frame});

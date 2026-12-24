@@ -11,14 +11,15 @@
 #
 # The windows open and run at the arcade's speed; don't touch them. Run from PowerShell with the toolchain's PATH.
 # Outputs in build/netmatrix.
-param([Parameter(Mandatory)][ValidateSet('every', 'one', 'auto')][string[]]$Modes, [int]$Frames = 7000, [string]$Latency = '40,110@45')
+param([Parameter(Mandatory)][ValidateSet('every', 'one', 'auto')][string[]]$Modes, [int]$Frames = 7000, [string]$Latency = '40,110@45',
+      [ValidateSet('real', 'sim')][string]$Netboard = 'real', [string]$Roms = 'build/roms/spikeofe') # (-Netboard sim: the simulated network board: docs/sim-board.md)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 $out = 'build/netmatrix'
 New-Item -ItemType Directory -Force $out | Out-Null
 Remove-Item "$out/*" -ErrorAction SilentlyContinue
-$roms = (Resolve-Path 'build/roms/spikeofe').Path
+$roms = (Resolve-Path $Roms).Path
 $exe = (Resolve-Path 'build/spikeout.exe').Path
 $seats = $Modes.Count
 if ($seats -lt 2 -or $seats -gt 4) { throw 'two to four windows' }
@@ -35,7 +36,7 @@ for ($s = 0; $s -lt $seats; $s++) {
             else { 'esc,down,enter' + (',F13' * 8) + ',enter,enter,enter' }
     $env:SPIKEOUT_MENU_KEYS = $keys
     $env:SPIKEOUT_TEST_PRESS = $presses[$s]
-    $windows += Start-Process $exe -ArgumentList @($roms, '--frames', "$Frames", $flag[$Modes[$s]]) -WorkingDirectory $out -RedirectStandardOutput "$out/seat$($s + 1).txt" -RedirectStandardError "$out/seat$($s + 1).err" -PassThru
+    $windows += Start-Process $exe -ArgumentList @($roms, '--frames', "$Frames", $flag[$Modes[$s]], '--netboard', $Netboard) -WorkingDirectory $out -RedirectStandardOutput "$out/seat$($s + 1).txt" -RedirectStandardError "$out/seat$($s + 1).err" -PassThru
     Start-Sleep -Seconds 1
 }
 Remove-Item Env:SPIKEOUT_MENU_KEYS, Env:SPIKEOUT_TEST_PRESS, Env:SPIKEOUT_TEST_LATENCY, Env:SPIKEOUT_NET_DEBUG -ErrorAction SilentlyContinue

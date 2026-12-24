@@ -5,8 +5,10 @@
 #include "runtime/state.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 namespace m3 {
 
@@ -79,6 +81,79 @@ public:
         return inbox.empty() || inbox.front().at > now_ ? nullptr : &inbox.front().data;
     }
     bool loopback() const override { return state_->inbox.size() == 1; }
+    bool meets() const override { return state_->meets; }
+    std::size_t place() const override { return index_; }
+    SimMeeting& meeting() override { return state_->parts[index_][state_->rounds[index_].load(std::memory_order_relaxed) & 1]; }
+    void run_by(LinkRunner who) override {
+        State& r = *state_;
+        if (r.runner[index_] == who) return;
+        std::lock_guard lock(r.meet_lock);
+        r.runner[index_] = who;
+        r.met.notify_all(); // (wait_for_rest)
+    }
+    void wait_for_rest() override {
+        State& r = *state_;
+        const uint64_t round = r.rounds[index_].load(std::memory_order_relaxed);
+        std::unique_lock lock(r.meet_lock);
+        ++r.asleep;
+        r.met.wait(lock, [&] {
+            for (std::size_t j = 0; j < r.inbox.size(); ++j)
+                if (r.rounds[j].load(std::memory_order_acquire) < round && !r.left[j] && r.runner[j] != LinkRunner::made) return r.closed.load();
+            return true;
+        });
+        --r.asleep;
+    }
+    void come() override {
+        State& r = *state_;
+        SimMeeting& part = meeting();
+        const uint64_t seq = r.sent[index_]++;
+        if (!part.segment.empty() && (r.on_patch || r.on_departure || r.on_send)) {
+            // (as the real board has a node's bytes: each 16-bit word the other way round)
+            std::vector<uint8_t> node(part.segment);
+            const auto turn = [&node] {
+                for (std::size_t k = 0; k + 1 < node.size(); k += 2) std::swap(node[k], node[k + 1]);
+            };
+            turn();
+            if (r.on_patch) r.on_patch(index_, seq, node); // (a made cabinet's real one, if in)
+            if (r.on_departure) r.on_departure((index_ + 1) % r.inbox.size(), seq, now_, node);
+            if (r.on_send) r.on_send(index_, now_, node);
+            if (r.on_patch) turn(), part.segment = std::move(node);
+        }
+        std::lock_guard lock(r.meet_lock);
+        r.rounds[index_].fetch_add(1, std::memory_order_release);
+        if (r.asleep) r.met.notify_all();
+    }
+    const std::vector<const SimMeeting*>& meet() override {
+        State& r = *state_;
+        const std::size_t n = r.inbox.size();
+        const uint64_t round = r.rounds[index_].load(std::memory_order_relaxed);
+        const auto come = [&](std::size_t j) { return r.rounds[j].load(std::memory_order_acquire) >= round; };
+        const auto all = [&] {
+            for (std::size_t j = 0; j < n; ++j)
+                if (!come(j) && !r.left[j].load(std::memory_order_acquire)) return false;
+            return true;
+        };
+        if (!all()) { // (spun on a while first, as tools::Turns' meetings: the boards come close together)
+            const auto start = std::chrono::steady_clock::now();
+            const bool spin = std::thread::hardware_concurrency() >= n;
+            bool here = false;
+            while (spin && !(here = all() || r.closed.load(std::memory_order_acquire)))
+                if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(30)) break;
+            if (!here) {
+                std::unique_lock lock(r.meet_lock);
+                ++r.asleep;
+                r.met.wait(lock, [&] { return all() || r.closed.load(std::memory_order_acquire); });
+                --r.asleep;
+            }
+            r.waited[index_] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        }
+        seen_.clear();
+        if (!all()) return seen_; // (closed)
+        for (std::size_t j = 0; j < n; ++j) seen_.push_back(come(j) ? &r.parts[j][(round - 1) & 1] : nullptr);
+        const uint64_t seq = r.taken[index_]++;
+        if (r.on_table) r.on_table(index_, seq, now_, pack_meeting(seen_, index_));
+        return seen_;
+    }
     void set_time(uint64_t main_cycles) override { now_ = main_cycles; }
     // The board's counts at its point (the packets go in the ring's part).
     void state(m3::State& s) override {
@@ -95,6 +170,7 @@ private:
     std::shared_ptr<State> state_;
     std::size_t index_;
     uint64_t now_ = 0;
+    std::vector<const SimMeeting*> seen_; // (meet)
 };
 
 LinkRing::LinkRing(std::size_t boards) : state_(std::make_shared<State>()) {
@@ -108,15 +184,75 @@ LinkRing::LinkRing(std::size_t boards) : state_(std::make_shared<State>()) {
     state_->taken_since.resize(n);
     state_->recent.resize(n);
     state_->skip.resize(n, 0);
+    state_->parts.resize(n);
+    state_->rounds = std::make_unique<std::atomic<uint64_t>[]>(n); // (zeros)
+    state_->left = std::make_unique<std::atomic<bool>[]>(n);
+    state_->runner = std::make_unique<std::atomic<LinkRunner>[]>(n);
+    for (std::size_t i = 0; i < n; ++i) state_->runner[i] = LinkRunner::own;
+    state_->waited.resize(n, 0);
+}
+
+void LinkRing::begin() {
+    std::lock_guard lock(state_->meet_lock);
+    for (std::size_t i = 0; i < state_->inbox.size(); ++i) state_->rounds[i] = 0, state_->left[i] = false, state_->runner[i] = LinkRunner::own;
+    state_->closed = false;
+}
+
+void LinkRing::leave(std::size_t i) {
+    std::lock_guard lock(state_->meet_lock);
+    // (one board a PC: a made cabinet's own thread ending is not the cabinet's end, which is that of the board making it)
+    if (state_->runner[i] == LinkRunner::made) return;
+    if (state_->runner[i] == LinkRunner::leads)
+        for (std::size_t j = 0; j < state_->inbox.size(); ++j)
+            if (state_->runner[j] == LinkRunner::made) state_->left[j] = true;
+    state_->left[i] = true;
+    state_->met.notify_all();
+}
+
+void LinkRing::close() {
+    std::lock_guard lock(state_->meet_lock);
+    state_->closed = true;
+    state_->met.notify_all();
+}
+
+std::vector<uint8_t> LinkRing::pack_meeting(const std::vector<const SimMeeting*>& all, std::size_t me) {
+    std::vector<uint8_t> out{static_cast<uint8_t>(all.size())};
+    for (std::size_t j = 0; j < all.size(); ++j) {
+        const SimMeeting* m = j == me ? nullptr : all[j];
+        const std::size_t size = m ? m->segment.size() : 0;
+        out.push_back(m ? 1 : 0), out.push_back(m ? m->phase : SimMeeting::kStopped), out.push_back(m && m->master ? 1 : 0);
+        out.push_back(static_cast<uint8_t>(size)), out.push_back(static_cast<uint8_t>(size >> 8));
+        if (m) out.insert(out.end(), m->segment.begin(), m->segment.end());
+    }
+    return out;
+}
+
+bool LinkRing::unpack_meeting(const std::vector<uint8_t>& data, std::vector<SimMeeting>& all, std::vector<bool>& there) {
+    if (data.empty()) return false;
+    std::size_t at = 1;
+    all.resize(data[0]), there.assign(data[0], false);
+    for (std::size_t j = 0; j < all.size(); ++j) {
+        if (at + 5 > data.size()) return false;
+        const std::size_t size = std::size_t{data[at + 3]} | std::size_t{data[at + 4]} << 8;
+        if (at + 5 + size > data.size()) return false;
+        if (data[at]) {
+            there[j] = true, all[j].phase = data[at + 1], all[j].master = data[at + 2] != 0;
+            all[j].segment.assign(data.begin() + static_cast<std::ptrdiff_t>(at + 5), data.begin() + static_cast<std::ptrdiff_t>(at + 5 + size));
+        }
+        at += 5 + size;
+    }
+    return at == data.size();
 }
 
 void LinkRing::unsend(std::size_t i, uint64_t sent) {
     State& r = *state_;
+    if (r.meets) return; // (nothing on its way: a board's state is as good as any other's of its frame)
     if (sent < r.sent[i]) r.skip[i] += r.sent[i] - sent; // (sent here already, at their times: its own again not sent)
 }
 
 void LinkRing::rewind(std::size_t i, uint64_t taken) {
     State& r = *state_;
+    if (r.meets) return; // (as unsend)
     const uint64_t here = r.taken[i] + r.drop[i];
     if (taken > here) { // (it had taken in more there: those to come here dropped)
         r.drop[i] += taken - here;
@@ -199,6 +335,11 @@ void LinkRing::cut_state(m3::State& s) {
             while (!recent.empty() && recent.back().seq >= r.taken[to]) recent.pop_back();
         }
     }
+    if (s.loading() && r.meets) { // (nothing on its way where the boards meet; a real board's packets, taken over from: gone)
+        // (every board's counts its frames' ends, the same on all; a real board's state taken over from: from its largest)
+        const uint64_t count = *std::max_element(r.sent.begin(), r.sent.end());
+        for (std::size_t i = 0; i < n; ++i) r.rounds[i] = 0, r.inbox[i].clear(), r.sent[i] = r.taken[i] = count, r.drop[i] = 0;
+    }
     std::fill(r.saved.begin(), r.saved.end(), 0);
     for (auto& q : r.taken_since) q.clear();
 }
@@ -222,6 +363,13 @@ uint8_t SimNetBoard::read8(uint32_t addr) {
     case kIo:   return static_cast<uint8_t>(read_io((addr & 0x1FF) / 2));
     default:    return net_ram_[(addr & 0x1FFFF) / 2];
     }
+}
+
+bool SimNetBoard::host_comm_view(uint8_t* out, uint32_t bytes) {
+    if (bytes > 0x10000) return false;
+    const uint8_t* bank = external();
+    for (uint32_t i = 0; i < bytes; ++i) out[i] = bank[i ^ 2];
+    return true;
 }
 
 uint16_t SimNetBoard::read16(uint32_t addr) {
@@ -290,7 +438,7 @@ void SimNetBoard::write_io(uint32_t reg, uint16_t data) {
 // ---- The board's side (SimNetBoard::RunFrame, type one games) ----
 
 void SimNetBoard::reset() {
-    if (state_ == State::Ready) { // let the other cabinets know
+    if (state_ == State::Ready && !link_->meets()) { // let the other cabinets know (where they meet: at the frame's end)
         link_->send(nullptr, 0);
         link_->receive();
     }
@@ -298,7 +446,107 @@ void SimNetBoard::reset() {
     state_ = State::Start;
 }
 
+void SimNetBoard::start_steps() {
+    if (state_ == State::Start) {
+        status0_ = 0;
+        status1_ = 0xE000;
+        state_ = State::Init;
+        return;
+    }
+    std::fill(buffer_.begin(), buffer_.end(), 0); // both banks
+    if (status0_ & 0x8000) { // the main board has written its init step
+        irq2ack_ |= 0x01;    // as if IRQ 2 had been acknowledged
+        if (status0_ == 0xF000) {
+            status1_ = 0;
+            put16(comm() + 0x72, flip16(1));
+            state_ = State::Testing;
+        }
+        status0_ = 0;
+    }
+}
+
+void SimNetBoard::link_ready(uint8_t machines, uint8_t index) {
+    uint8_t* comm_ram = comm();
+    auto comm16 = [&](uint32_t byte, uint16_t v) { put16(&comm_ram[byte], v); };
+    const uint16_t total = le16(&net_ram_[0x402]);
+    machines_ = static_cast<uint8_t>(machines + 1);
+    status0_ = 0;
+    status1_ = static_cast<uint16_t>(0x2021 + machines * 0x20 + index);
+    comm16(0x0, le16(&net_ram_[0x400])); // 0 master, 1 slave
+    comm16(0x2, machines);
+    comm16(0x4, index);
+    counter_ = 0;
+    comm16(0x6, 0);
+    segment_size_ = le16(&net_ram_[0x404]);
+    comm16(0x8, flip16(static_cast<uint16_t>(0x100 + segment_size_)));
+    comm16(0xA, flip16(static_cast<uint16_t>(total - segment_size_ - 1)));
+    comm16(0xC, flip16(0x100));
+    comm16(0xE, flip16(static_cast<uint16_t>(total - segment_size_ + 0x200)));
+    state_ = State::Ready;
+}
+
+// Where the cabinets meet (network play, docs/sim-board.md): what run_frame() does with its packets round the ring, from
+// every cabinet's part at once. Every cabinet comes, whatever its board is doing, so none is waited for in vain. One
+// difference: a slave whose master isn't testing yet waits a frame at a time here, where a packet from it would be
+// waited for within the frame.
+void SimNetBoard::come_to_meeting() {
+    SimMeeting& own = link_->meeting();
+    own.phase = running_ ? static_cast<uint8_t>(state_) : SimMeeting::kStopped;
+    own.master = le16(&net_ram_[0x400]) == 0;
+    own.segment.clear();
+    if (running_ && state_ == State::Ready) {
+        ++counter_;
+        put16(comm() + 0x6, flip16(counter_));
+        own.segment.assign(comm() + 0x100, comm() + 0x100 + std::min<uint32_t>(segment_size_, 0xFF00));
+    }
+    link_->come();
+    come_ = true;
+}
+
+void SimNetBoard::finish_met_frame() {
+    come_ = false;
+    const std::vector<const SimMeeting*>& all = link_->meet();
+    if (!running_ || all.empty()) return;
+    const std::size_t n = all.size(), me = link_->place();
+    const auto every = [&](State st) {
+        return std::all_of(all.begin(), all.end(), [&](const SimMeeting* m) { return m && m->phase == static_cast<uint8_t>(st); });
+    };
+    switch (state_) {
+    case State::Start:
+    case State::Init: start_steps(); break;
+    case State::Testing: {
+        status0_ = static_cast<uint16_t>(status0_ + 1); // type one games need this to move every frame
+        if (!every(State::Testing)) break;
+        std::size_t masters = 0, master = 0;
+        for (std::size_t j = 0; j < n; ++j)
+            if (all[j]->master) ++masters, master = j;
+        if (masters == 1) link_ready(static_cast<uint8_t>(n - 1), static_cast<uint8_t>((me + n - master) % n));
+        break;
+    }
+    case State::Ready:
+        if (!every(State::Ready)) { // (a cabinet's board started again, or its run ended)
+            state_ = State::Error;
+            status1_ = 0x40; // "link broken" for the main board
+            break;
+        }
+        for (uint32_t i = 0; i < machines_; ++i) { // (pass i brings the segment of the cabinet i + 1 places before this one)
+            const uint32_t to = 0x100 + (i + 1) * segment_size_;
+            if (to + segment_size_ > 0x10000) break;
+            const std::vector<uint8_t>& in = all[(me + n - (i + 1) % n) % n]->segment;
+            std::memcpy(comm() + to, in.data(), std::min<std::size_t>(in.size(), 0x10000 - to));
+        }
+        commbank_ = !commbank_;
+        break;
+    case State::Error: break;
+    }
+}
+
 void SimNetBoard::run_frame() {
+    if (link_->meets()) {
+        come_to_meeting();
+        if (runner_ == LinkRunner::own) finish_met_frame(); // (else finish_frame(), its thread come for every cabinet it runs)
+        return;
+    }
     if (!running_) return;
     uint8_t* comm_ram = comm();
     auto ram16 = [&](uint32_t byte) { return le16(&net_ram_[byte]); };
@@ -306,23 +554,7 @@ void SimNetBoard::run_frame() {
 
     switch (state_) {
     case State::Start:
-        status0_ = 0;
-        status1_ = 0xE000;
-        state_ = State::Init;
-        break;
-
-    case State::Init:
-        std::fill(buffer_.begin(), buffer_.end(), 0); // both banks
-        if (status0_ & 0x8000) { // the main board has written its init step
-            irq2ack_ |= 0x01;    // as if IRQ 2 had been acknowledged
-            if (status0_ == 0xF000) {
-                status1_ = 0;
-                comm16(0x72, flip16(1));
-                state_ = State::Testing;
-            }
-            status0_ = 0;
-        }
-        break;
+    case State::Init: start_steps(); break;
 
     case State::Testing: {
         status0_ = static_cast<uint16_t>(status0_ + 1); // type one games need this to move every frame
@@ -373,20 +605,7 @@ void SimNetBoard::run_frame() {
             state_ = State::Error;
             break;
         }
-        machines_ = static_cast<uint8_t>(machines + 1);
-        status0_ = 0;
-        status1_ = static_cast<uint16_t>(0x2021 + machines * 0x20 + index);
-        comm16(0x0, ram16(0x400)); // 0 master, 1 slave
-        comm16(0x2, machines);
-        comm16(0x4, index);
-        counter_ = 0;
-        comm16(0x6, 0);
-        segment_size_ = ram16(0x404);
-        comm16(0x8, flip16(static_cast<uint16_t>(0x100 + segment_size_)));
-        comm16(0xA, flip16(static_cast<uint16_t>(ram16(0x402) - segment_size_ - 1)));
-        comm16(0xC, flip16(0x100));
-        comm16(0xE, flip16(static_cast<uint16_t>(ram16(0x402) - segment_size_ + 0x200)));
-        state_ = State::Ready;
+        link_ready(machines, index);
         break;
     }
 

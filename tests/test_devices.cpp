@@ -18,7 +18,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <array>
 #include <cmath>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -1107,6 +1109,148 @@ TEST_CASE("link ring: board i sends to i + 1, a packet arrives once the receiver
     CHECK_EQ(b->receive().size(), 3u);
     CHECK_EQ(ring.delivered(), 1u);
     CHECK(LinkRing(1).port(0)->loopback());
+}
+
+TEST_CASE("link ring: simulated boards meeting at each frame's end, gone back and run again") {
+    // Three cabinets on their own threads (network play, docs/sim-board.md): one set up two frames after the others (none
+    // waits for it for good), all ready on the same frame, each with the others' parts by its place on the ring; then
+    // every board and the ring back some frames, on again with other parts; then a cabinet's run ended.
+    constexpr std::size_t n = 3;
+    const uint32_t io = 0xC0010000, ram = 0xC0020000;
+    LinkRing ring(n);
+    ring.set_meets(true);
+    std::vector<std::unique_ptr<SimNetBoard>> nb;
+    for (std::size_t i = 0; i < n; ++i) nb.push_back(std::make_unique<SimNetBoard>(ring.port(i)));
+    auto run = [&](std::size_t boards, uint32_t from, uint32_t to, uint32_t part) {
+        std::vector<std::thread> threads;
+        for (std::size_t i = 0; i < boards; ++i)
+            threads.emplace_back([&, i] {
+                for (uint32_t f = from; f < to; ++f) {
+                    const uint32_t start = i == 2 ? 2 : 0;
+                    if (f == start) nb[i]->write32(io + 0x180, brx(0xFFFF)); // run
+                    if (f == start + 1) {
+                        nb[i]->write32(io + 0x110, brx(0xF000));
+                        nb[i]->write32(ram + 0x800, brx(i ? 1 : 0)); // master, slaves
+                        nb[i]->write32(ram + 0x804, brx(0x3C00)), nb[i]->write32(ram + 0x808, brx(0x0C00));
+                    }
+                    nb[i]->write32(0xC0000100, part + 0x100 * f + static_cast<uint32_t>(i));
+                    nb[i]->run_frame();
+                }
+            });
+        for (auto& t : threads) t.join();
+    };
+    auto parts = [&](uint32_t f, uint32_t part) { // (the game reads what the frame before last wrote: two banks)
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t d = 1; d <= n; ++d)
+                CHECK_EQ(nb[i]->read32(0xC0000100 + static_cast<uint32_t>(d) * 0xC00),
+                         part + 0x100 * (f - 1) + static_cast<uint32_t>((i + n - d) % n));
+    };
+    run(n, 0, 4, 0);
+    CHECK(nb[0]->state() == SimNetBoard::State::Testing); // (the third a frame short of it)
+    run(n, 4, 12, 0);
+    for (std::size_t i = 0; i < n; ++i) CHECK_EQ(nb[i]->status1(), 0x2021u + 2 * 0x20 + i);
+    parts(11, 0);
+
+    std::vector<std::vector<uint8_t>> kept;
+    for (auto& b : nb) {
+        State s;
+        b->state(s);
+        kept.push_back(std::move(s.data()));
+    }
+    State cut;
+    ring.cut_state(cut);
+    run(n, 12, 15, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        State s{std::vector<uint8_t>(kept[i])};
+        nb[i]->state(s);
+    }
+    State back{std::vector<uint8_t>(cut.data())};
+    ring.cut_state(back);
+    run(n, 12, 17, 0xA0000000);
+    parts(16, 0xA0000000);
+
+    ring.leave(2);
+    run(2, 17, 18, 0);
+    CHECK(nb[0]->state() == SimNetBoard::State::Error && nb[1]->state() == SimNetBoard::State::Error);
+
+    // A new run on the same ring from a state (gamerun put back from the host's): every cabinet waited for again.
+    ring.begin();
+    for (std::size_t i = 0; i < n; ++i) {
+        State s{std::vector<uint8_t>(kept[i])};
+        nb[i]->state(s);
+    }
+    State again{std::vector<uint8_t>(cut.data())};
+    ring.cut_state(again);
+    run(n, 12, 200, 0xB0000000);
+    parts(199, 0xB0000000);
+    CHECK(nb[2]->state() == SimNetBoard::State::Ready);
+}
+
+TEST_CASE("link ring: one thread running several simulated boards (one board a PC)") {
+    // Three cabinets: 0 runs 1's frame ends with its own (made there), 2 on its own thread; each has the others' parts as if
+    // all ran apart. Every cabinet's packet a frame told, numbered alike, in the real board's byte order, and one put in
+    // for a made one; what a board took in packed and unpacked; the made one's own idle thread ending no end of it.
+    constexpr std::size_t n = 3;
+    const uint32_t io = 0xC0010000, ram = 0xC0020000;
+    LinkRing ring(n);
+    ring.set_meets(true);
+    std::vector<std::unique_ptr<SimNetBoard>> nb;
+    for (std::size_t i = 0; i < n; ++i) nb.push_back(std::make_unique<SimNetBoard>(ring.port(i)));
+    std::array<uint64_t, n> last{};
+    std::array<uint32_t, n> word{};
+    std::vector<uint8_t> table;
+    std::mutex lock;
+    ring.on_departure([&](std::size_t to, uint64_t seq, uint64_t, const std::vector<uint8_t>& d) {
+        std::lock_guard guard(lock);
+        const std::size_t from = (to + n - 1) % n;
+        last[from] = seq, word[from] = uint32_t{d[0]} | uint32_t{d[1]} << 8 | uint32_t{d[2]} << 16 | uint32_t{d[3]} << 24;
+    });
+    ring.on_patch([](std::size_t from, uint64_t seq, std::vector<uint8_t>& d) {
+        if (from == 1 && seq == 20) d[0] = 0x77; // (its first word's low byte)
+    });
+    ring.on_table([&](std::size_t to, uint64_t seq, uint64_t, const std::vector<uint8_t>& d) {
+        std::lock_guard guard(lock);
+        if (to == 2 && seq == 20) table = d;
+    });
+    auto write = [&](std::size_t i, uint32_t f) {
+        if (f == 0) nb[i]->write32(io + 0x180, brx(0xFFFF));
+        if (f == 1) {
+            nb[i]->write32(io + 0x110, brx(0xF000)), nb[i]->write32(ram + 0x800, brx(i ? 1 : 0));
+            nb[i]->write32(ram + 0x804, brx(0x3C00)), nb[i]->write32(ram + 0x808, brx(0x0C00));
+        }
+        nb[i]->write32(0xC0000100, 0x12340000 + 0x100 * f + static_cast<uint32_t>(i));
+    };
+    nb[0]->run_by(LinkRunner::leads), nb[1]->run_by(LinkRunner::made);
+    ring.leave(1);
+    constexpr uint32_t kFrames = 21;
+    std::thread other([&] {
+        for (uint32_t f = 0; f < kFrames; ++f) write(2, f), nb[2]->end_frame();
+    });
+    for (uint32_t f = 0; f < kFrames; ++f) {
+        write(0, f), nb[0]->end_frame();
+        write(1, f), nb[1]->end_frame();
+        nb[0]->finish_frame(), nb[1]->finish_frame();
+    }
+    other.join();
+    const uint32_t f = kFrames - 2; // (a frame sends what the game wrote the frame before, two banks)
+    for (std::size_t i = 0; i < n; ++i) {
+        CHECK_EQ(last[i], uint64_t{kFrames - 1});
+        CHECK_EQ(word[i], i == 1 ? (0x12340000u + 0x100 * f) | 0x77u : 0x12340000u + 0x100 * f + static_cast<uint32_t>(i));
+        CHECK_EQ(ring.taken(i), uint64_t{kFrames});
+        for (std::size_t d = 1; d <= n; ++d)
+            CHECK_EQ(nb[i]->read32(0xC0000100 + static_cast<uint32_t>(d) * 0xC00),
+                     0x12340000u + 0x100 * f + ((i + n - d) % n == 1 ? 0x77u : static_cast<uint32_t>((i + n - d) % n)));
+    }
+    std::vector<SimMeeting> all;
+    std::vector<bool> there;
+    CHECK(LinkRing::unpack_meeting(table, all, there));
+    CHECK(all.size() == n && there[0] && there[1] && !there[2]);
+    CHECK_EQ(all[1].segment.size(), std::size_t{0x0C00});
+    table.pop_back();
+    CHECK(!LinkRing::unpack_meeting(table, all, there));
+    ring.leave(0); // (the board making 1 stopped: both gone)
+    nb[2]->end_frame();
+    CHECK(nb[2]->state() == SimNetBoard::State::Error);
 }
 
 TEST_CASE("link ring: a state of boards saved at different points runs on as the boards did") {

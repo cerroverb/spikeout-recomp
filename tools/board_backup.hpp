@@ -457,9 +457,28 @@ public:
             while (older_[seat].size() + 1 > keep_) older_[seat].pop_front();
         }
         const Copy& oldest = older_[seat].empty() ? copies_[seat] : older_[seat].front();
-        logs_[seat]->forget_before(oldest.taken);
-        history_.forget_before(seat, oldest.frame);
+        uint64_t taken = oldest.taken, frame = oldest.frame;
+        if (const auto in_use = in_use_.find(seat); in_use != in_use_.end()) // (a run on from an older one still reading: use)
+            for (const auto& [from_taken, from_frame] : in_use->second) taken = std::min(taken, from_taken), frame = std::min(frame, from_frame);
+        logs_[seat]->forget_before(taken);
+        history_.forget_before(seat, frame);
         return true;
+    }
+    // Seat `seat`'s newest backup (at or before `frame`, a spectator's) to be run on here: its packets and inputs since kept
+    // until done with it (done_with), whatever backups of a player still here come meanwhile.
+    Copy use(std::size_t seat, std::optional<uint64_t> frame = std::nullopt) {
+        Copy copy = frame ? copy_for(seat, *frame) : this->copy(seat);
+        std::lock_guard guard(lock_);
+        // (one come between the two: its newest again, whose packets are all here)
+        if (!frame && copies_[seat].valid() && copies_[seat].frame != copy.frame) copy = copies_[seat];
+        if (copy.valid()) in_use_[seat].emplace_back(copy.taken, copy.frame);
+        return copy;
+    }
+    void done_with(std::size_t seat, const Copy& copy) {
+        std::lock_guard guard(lock_);
+        auto& used = in_use_[seat];
+        if (const auto it = std::find(used.begin(), used.end(), std::pair{copy.taken, copy.frame}); it != used.end()) used.erase(it);
+        if (used.empty()) in_use_.erase(seat);
     }
     // How many of each board's backups are kept (1: the last; a spectator on one board, a few: Session::watch).
     void set_keep(std::size_t n) {
@@ -514,6 +533,7 @@ private:
     std::map<std::size_t, uint64_t> expecting_; // (seats whose copy is to come from this machine's own run of them, from that frame on)
     std::map<std::size_t, std::vector<std::vector<uint8_t>>> pending_; // (their backups meanwhile, packed)
     std::size_t keep_ = 1;
+    std::map<std::size_t, std::vector<std::pair<uint64_t, uint64_t>>> in_use_; // (use: the packets taken and the frame of each)
     std::vector<std::unique_ptr<PacketLog>> logs_;
     InputTable history_;
 };
@@ -548,6 +568,41 @@ private:
     std::optional<PacketLog::Packet> pending_;
 };
 
+// The same for a simulated board (m3::LinkRing::set_meets): what it took in at each frame's meeting, from the log
+// (LinkRing::on_table's packets, one a frame).
+class ReplayMeetings : public m3::NetLink {
+public:
+    ReplayMeetings(const PacketLog& log, uint64_t taken, std::size_t seat) : log_(log), next_(taken), seat_(seat) {}
+    void send(const uint8_t*, std::size_t) override {}
+    std::vector<uint8_t> receive() override { return {}; }
+    const std::vector<uint8_t>* peek() override { return nullptr; }
+    bool loopback() const override { return false; }
+    bool meets() const override { return true; }
+    std::size_t place() const override { return seat_; }
+    m3::SimMeeting& meeting() override { return own_; }
+    const std::vector<const m3::SimMeeting*>& meet() override {
+        const auto packet = log_.get(next_);
+        std::vector<bool> there;
+        if (!packet || !m3::LinkRing::unpack_meeting(packet->data, all_, there) || seat_ >= all_.size())
+            throw std::runtime_error("backup: what the board took in at its frame's end " + std::to_string(next_) + " isn't here (the first kept: " +
+                                     std::to_string(log_.first()) + ")");
+        ++next_;
+        seen_.clear();
+        for (std::size_t j = 0; j < all_.size(); ++j) seen_.push_back(j == seat_ ? &own_ : there[j] ? &all_[j] : nullptr);
+        return seen_;
+    }
+    void state(m3::State& s) override { s.tag("ring port"); }
+    uint64_t taken() const { return next_; }
+
+private:
+    const PacketLog& log_;
+    uint64_t next_;
+    std::size_t seat_;
+    m3::SimMeeting own_;
+    std::vector<m3::SimMeeting> all_;
+    std::vector<const m3::SimMeeting*> seen_;
+};
+
 // A board run on from its backup, on its own (the caller's thread): its state at the end of `until` with its
 // packets' counts then, packed as a shadow's from its own machine (one_board::pack_remote's parts).
 struct Replay {
@@ -564,6 +619,7 @@ struct Replay {
     std::function<std::optional<InputTable::Inputs>(uint64_t frame)> inputs;
     std::function<bool(uint64_t frame)> wait_frame;
     std::function<void(uint64_t frame, m3::Bus& bus)> each_frame; // (tests: at each frame's end, before its inputs)
+    std::optional<std::size_t> simulated{}; // (on the simulated network board: its seat, its place on the ring)
 
     struct Result {
         std::vector<uint8_t> state;
@@ -576,9 +632,16 @@ struct Replay {
         m3::Bus bus(roms);
         bus.set_security_key(game.security_key);
         if (configure) configure(bus);
-        auto port = std::make_unique<ReplayLink>(log, copy.taken);
-        ReplayLink& link_port = *port;
-        bus.use_netboard(std::make_unique<m3::CommBoard>(std::move(port), link));
+        std::function<std::pair<uint64_t, uint64_t>()> counts; // (the packets it has taken in and sent)
+        if (simulated) {
+            auto port = std::make_unique<ReplayMeetings>(log, copy.taken, *simulated);
+            counts = [p = port.get()] { return std::pair{p->taken(), p->taken()}; }; // (one of each a frame)
+            bus.use_netboard(std::make_unique<m3::SimNetBoard>(std::move(port)));
+        } else {
+            auto port = std::make_unique<ReplayLink>(log, copy.taken);
+            counts = [p = port.get(), before = copy.sent] { return std::pair{p->taken(), before + p->sent()}; };
+            bus.use_netboard(std::make_unique<m3::CommBoard>(std::move(port), link));
+        }
         const std::vector<recomp::FunctionEntry> functions = game_functions(), blocks = game_blocks();
         recomp::Context c(bus, functions);
         c.set_blocks(blocks);
@@ -626,7 +689,8 @@ struct Replay {
                 c.request_snapshot([&](uint32_t) {
                     m3::State s;
                     walk(s);
-                    result = Result{std::move(s.data()), link_port.taken(), copy.sent + link_port.sent(), 0};
+                    const auto [taken, sent] = counts();
+                    result = Result{std::move(s.data()), taken, sent, 0};
                     throw Stop{};
                 });
                 return;

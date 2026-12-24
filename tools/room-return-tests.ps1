@@ -27,7 +27,7 @@
 #   h6      the player killed: the host plays on, never held, still listed
 # v: the window hosts. -LocalLobby: the lobby of lobby/ run on this PC (needs its node_modules), not the live one.
 # r: gamerun; w: the window (opens on the screen: leave it alone). Outputs in build/room-return.
-param([string[]]$Only, [string[]]$Modes = @('e'), [int]$Frames = 5400, [switch]$LocalLobby)
+param([string[]]$Only, [string[]]$Modes = @('e'), [int]$Frames = 5400, [switch]$LocalLobby, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -77,14 +77,14 @@ try {
 foreach ($case in $cases.Keys) {
     $c = $cases[$case]
     foreach ($mode in $Modes) {
-        $tag = "$case$mode"
+        $tag = "$case$mode$(if ($Netboard -eq 'sim') { '-sim' })"
         if ($Only -and $Only -notcontains $case -and $Only -notcontains $tag) { continue }
         if ($c.w -and $mode -eq 'o' -and $Modes -contains 'e') { continue } # (the window's board mode is its own, Auto)
         $n = if ($c.frames) { $c.frames } else { $Frames }
         Remove-Item "$out\$tag-*" -Recurse -Force -ErrorAction SilentlyContinue
         $env:GAMERUN_FLUSH = '1'
         $seats = if ($c.seats) { $c.seats } else { 3 }
-        $common = @($roms, '--no-sound', '--no-2d', '--pace', '--net-rollback', '12', '--input-delay', 'auto', '--blocks', '999999999999', '--lobby', $lobby)
+        $common = @($roms, '--netboard', $Netboard, '--no-sound', '--no-2d', '--pace', '--net-rollback', '12', '--input-delay', 'auto', '--blocks', '999999999999', '--lobby', $lobby)
         if ($mode -eq 'o') { $common += @('--net-one-board', '1', '--one-board-auto', '--one-board-held') }
         function Run($who, $opts, [hashtable]$e = @{}) {
             $saved = @{}
@@ -110,7 +110,7 @@ foreach ($case in $cases.Keys) {
             $hostenv.SPIKEOUT_TEST_HOST = "$seats"
             $hostenv.SPIKEOUT_TEST_BOT = '501'
             foreach ($k in $hostenv.Keys) { Set-Item "Env:$k" $hostenv[$k] }
-            $hostp = Start-Process "$d\spikeout.exe" -ArgumentList @($roms, '--frames', "$n") -WorkingDirectory $d -RedirectStandardOutput "$out\$tag-host.txt" -RedirectStandardError "$out\$tag-host.err" -PassThru
+            $hostp = Start-Process "$d\spikeout.exe" -ArgumentList @($roms, '--netboard', $Netboard, '--frames', "$n") -WorkingDirectory $d -RedirectStandardOutput "$out\$tag-host.txt" -RedirectStandardError "$out\$tag-host.err" -PassThru
             foreach ($k in $hostenv.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
         } else {
         $hostp = Run 'host' (@('--net-host', "rr-$tag", '--private', '--seats', "$seats", '--net-start-alone', '--bot', '501', '--frames', "$($n + 900)") + $(if ($c.hostopts) { $c.hostopts } else { @() })) $hostenv
@@ -141,7 +141,7 @@ check_updates = 0" | Set-Content "$d\settings.ini"
             $env1.SPIKEOUT_TEST_JOIN = $code
             $env1.SPIKEOUT_TEST_BOT = '502'
             foreach ($k in $env1.Keys) { Set-Item "Env:$k" $env1[$k] }
-            $player = Start-Process "$d\spikeout.exe" -ArgumentList @($roms, '--frames', "$n") -WorkingDirectory $d `
+            $player = Start-Process "$d\spikeout.exe" -ArgumentList @($roms, '--netboard', $Netboard, '--frames', "$n") -WorkingDirectory $d `
                 -RedirectStandardOutput "$out\$tag-player.txt" -RedirectStandardError "$out\$tag-player.err" -PassThru
             foreach ($k in $env1.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
         } else {

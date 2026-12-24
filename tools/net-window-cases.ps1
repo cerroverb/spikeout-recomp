@@ -14,7 +14,7 @@
 #   w6c  the window closed with its X (WM_CLOSE): the host sees it leave (a goodbye), plays on
 #   w6k  the window ended as a crash: the host drops it after the drop's wait, plays on
 # The windows open on the screen and run at the arcade's speed: leave them alone. Outputs in build/net-window-cases.
-param([string[]]$Only, [int]$Frames = 6000)
+param([string[]]$Only, [int]$Frames = 6000, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -54,7 +54,7 @@ foreach ($case in $cases.Keys) {
     # (the gamerun players a little longer than the window: the window ends first, as one player leaving a room. The two
     # ending together, the host could go first, and the window, a little behind after watching (w5), stood waiting for
     # it with its cover on as it ended, 2026-11-29)
-    $common = @($roms, '--no-sound', '--no-2d', '--pace', '--net-rollback', '12', '--input-delay', 'auto', '--frames', "$($Frames + 1200)", '--blocks', '999999999999')
+    $common = @($roms, '--netboard', $Netboard, '--no-sound', '--no-2d', '--pace', '--net-rollback', '12', '--input-delay', 'auto', '--frames', "$($Frames + 1200)", '--blocks', '999999999999')
     $hostp = Start-Process $gamerun -ArgumentList ($common + @('--net-host', $game, '--seats', '3', '--net-start-alone', '--bot', '401')) `
         -RedirectStandardOutput "$d\host.txt" -RedirectStandardError "$d\host.err" -NoNewWindow -PassThru
     Start-Sleep -Seconds 3
@@ -68,7 +68,7 @@ foreach ($case in $cases.Keys) {
     $env:SPIKEOUT_NET_DEBUG = '1'
     $saved = @{}
     if ($c.env) { foreach ($k in $c.env.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $c.env[$k] } }
-    $w = Start-Process "$d\spikeout.exe" -ArgumentList (@($roms, '--frames', "$Frames") + $(if ($c.opts) { $c.opts } else { @() })) -WorkingDirectory $d `
+    $w = Start-Process "$d\spikeout.exe" -ArgumentList (@($roms, '--netboard', $Netboard, '--frames', "$Frames") + $(if ($c.opts) { $c.opts } else { @() })) -WorkingDirectory $d `
         -RedirectStandardOutput "$d\window.txt" -RedirectStandardError "$d\window.err" -PassThru
     $null = $w.Handle # (kept: without it ExitCode is empty once it has ended)
     Remove-Item Env:SPIKEOUT_MENU_KEYS, Env:SPIKEOUT_TEST_BOT, Env:SPIKEOUT_NET_DEBUG -ErrorAction SilentlyContinue

@@ -15,14 +15,14 @@
 # don't touch them. Run from PowerShell with the toolchain's PATH.
 #
 #   tools/spectate-window-test.ps1 [-Mode switch|oneboard] [-Frames N]
-param([ValidateSet('switch', 'oneboard')][string]$Mode = 'switch', [int]$Frames = 0)
+param([ValidateSet('switch', 'oneboard')][string]$Mode = 'switch', [int]$Frames = 0, [ValidateSet('real', 'sim')][string]$Netboard = 'real') # (sim: docs/sim-board.md)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 $out = 'build/spectate/window'
 New-Item -ItemType Directory -Force $out | Out-Null
 Remove-Item "$out/*" -Recurse -Force -ErrorAction SilentlyContinue # (the windows' own folders too)
-$roms = (Resolve-Path 'build/roms/spikeofe').Path
+$roms = if (Test-Path 'build/roms/spikeofe') { (Resolve-Path 'build/roms/spikeofe').Path } else { 'Z:\Emu\spikeout-recomp\build\roms\spikeofe' }
 $exe = (Resolve-Path 'build/spikeout.exe').Path
 if ($Frames -eq 0) { $Frames = if ($Mode -eq 'oneboard') { 8600 } else { 3000 } }
 function Start-Window($name, $keys, $presses, $frames, $board) {
@@ -35,7 +35,7 @@ function Start-Window($name, $keys, $presses, $frames, $board) {
     Copy-Item $exe "$dir/spikeout.exe" -Force
     Set-Content "$dir/portable.txt" ''
     "player_name = $($name.ToUpper())`nshow_fps = 1`ncheck_updates = 0`nsend_reports = 0" | Set-Content "$dir/settings.ini"
-    $p = Start-Process "$dir/spikeout.exe" -ArgumentList @($roms, '--frames', "$frames", $board) -WorkingDirectory $dir -RedirectStandardOutput "$out/$name.txt" -RedirectStandardError "$out/$name.err" -PassThru
+    $p = Start-Process "$dir/spikeout.exe" -ArgumentList @($roms, '--netboard', $Netboard, '--frames', "$frames", $board) -WorkingDirectory $dir -RedirectStandardOutput "$out/$name.txt" -RedirectStandardError "$out/$name.err" -PassThru
     Remove-Item Env:SPIKEOUT_MENU_KEYS, Env:SPIKEOUT_TEST_PRESS, Env:SPIKEOUT_NET_DEBUG -ErrorAction SilentlyContinue
     $p
 }

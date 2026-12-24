@@ -5,7 +5,10 @@
 #include "../tools/input_table.hpp"
 #include "../tools/rollback_end.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 
 namespace {
 using In = tools::InputTable::Inputs;
@@ -66,4 +69,50 @@ TEST_CASE("input table: a frame let go is never settled, and said so; a held one
     CHECK(!t.let_go(101, 2)); // (not in yet: waited for)
     t.hold_from(0, 40, none);
     CHECK(!t.let_go(50, 2)); // (held: known whatever was let go)
+}
+
+// One board's made cabinets ask for a button word as it may be coming in (Game's held): asked as get() and next(), one set between
+// the two read as none held (net-cases g20o, 2026-12-24). Frames set on one thread, each asked for on another as it comes.
+TEST_CASE("input table: inputs asked for as they come in are there or still to come, never neither") {
+    constexpr uint64_t kFrames = 200000;
+    tools::InputTable table(1);
+    std::atomic<uint64_t> asked{0};
+    std::thread sets([&] {
+        for (uint64_t f = 0; f < kFrames; ++f) {
+            while (asked.load(std::memory_order_acquire) < f) {}
+            table.set(0, f, {});
+        }
+    });
+    uint64_t neither = 0;
+    for (uint64_t f = 0; f < kFrames; ++f) {
+        asked.store(f, std::memory_order_release);
+        for (;;) {
+            bool coming = false;
+            const auto in = table.get(0, f, coming);
+            if (in) break;
+            if (!coming && ++neither) break;
+        }
+    }
+    asked.store(kFrames);
+    sets.join();
+    CHECK_EQ(neither, uint64_t{0});
+    bool coming = true;
+    table.forget_before(0, 100);
+    CHECK(!table.get(0, 50, coming)); // (let go: none, and none coming)
+    CHECK(!coming);
+}
+
+TEST_CASE("input table: a wait where none may be guessed ends as a player's machine goes quiet") {
+    tools::InputTable table(2);
+    table.set(0, 0, {}), table.set(1, 0, {});
+    std::thread quiet([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        table.set_quiet(1, true);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!table.wait_unless_quiet(1, 1));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(900));
+    quiet.join();
+    table.set_quiet(1, false), table.set(1, 1, {});
+    CHECK(table.wait_unless_quiet(1, 1).has_value());
 }

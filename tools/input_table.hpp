@@ -60,6 +60,26 @@ public:
         return find(boards_[board], frame);
     }
 
+    // The same, `coming` true if they are still to be set (else none: let go, a frame before the first kept). One question, under
+    // the lock: asked as get() and then next(), inputs set between the two were neither here nor still to come, and read as none
+    // held, a guess nobody knew of and so never put right (one board's made cabinets, net-cases g20o, 2026-12-24).
+    std::optional<Inputs> get(std::size_t board, uint64_t frame, bool& coming) const {
+        std::lock_guard guard(lock_);
+        const Board& b = boards_[board];
+        const auto in = find(b, frame);
+        coming = !in && frame >= b.next;
+        return in;
+    }
+
+    // As wait(), or until some player's machine has gone quiet (set_quiet): nothing then, the caller to ask again whether it
+    // may guess (one_board::Game::may_guess: a switch not begun yet is let go then).
+    std::optional<Inputs> wait_unless_quiet(std::size_t board, uint64_t frame) {
+        std::unique_lock guard(lock_);
+        wait_said(guard, "inputs", board, frame, [&] {
+            return closed_ || find(boards_[board], frame) || std::any_of(boards_.begin(), boards_.end(), [](const Board& b) { return b.quiet; });
+        });
+        return find(boards_[board], frame);
+    }
     // Waits until they have been (or the table is closed: nothing then).
     std::optional<Inputs> wait(std::size_t board, uint64_t frame) {
         std::unique_lock guard(lock_);

@@ -10,12 +10,13 @@
 #   - saved no false "node" problem (the made-packet check) and no "no state of it came" wait.
 #
 #   tools/net-cases.ps1 [-Only g13o,g17,...] [-Exe buildgamerun.exe] [-Modes e,o] [-Frames 9000] [-MinFps 55] [-MaxPauseMs 500] [-BusyCpu 90] [-StutterLog]
+#       [-Netboard sim]   (Supermodel's simulated network board, outputs CASE-sim-*: docs/sim-board.md)
 #
 # Each case runs in every board (e) and one board (o) unless its name ends in e or o already. Out-of-play moments are
 # made by setting every player's TIME (game_timer1-4, 0x1062B0: frames, big-endian words) to 30 frames on every
 # machine at the same frame (so every machine's game stays the same): every player on the continue screen ~30
 # frames later. Outputs: build/net-cases/CASE-MACHINE.txt.
-param([string[]]$Only, [string]$Exe = 'build\gamerun.exe', [string[]]$Modes = @('e', 'o'), [int]$Frames = 9000, [double]$MinFps = 55.0, [int]$BusyCpu = 90, [int]$MaxPauseMs = 500, [int]$Players = 0, [switch]$List, [switch]$StutterLog)
+param([string[]]$Only, [string]$Exe = 'build\gamerun.exe', [string[]]$Modes = @('e', 'o'), [int]$Frames = 9000, [double]$MinFps = 55.0, [int]$BusyCpu = 90, [int]$MaxPauseMs = 500, [int]$Players = 0, [switch]$List, [switch]$StutterLog, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -190,6 +191,15 @@ $cases = [ordered]@{
                m = @((M 'host' 0), (M 'p2' 4), (M 'p3' 20), (M 'p4' 30)) }                              # four players, one out
     'g29' = @{ all = ((TimeOutSeat 1 4500) + (TimeOutSeat 3 4600)); want_one = $true; want = @{ host = 'its packets its machine.s .*\(spoken\)'; p3 = 'its packets its machine.s .*\(spoken\)' };
                m = @((M 'host' 0), (M 'p2' 4), (M 'p3' 20), (M 'p4' 30)) }                              # four players, two out
+    # --- a player out of play (its cabinet spoken for on the one-board machines) vanishing or leaving while it is: its real
+    # packets end there, its board from its backup (or its parting state) on, the others never held, all the same after
+    # (2026-12-19: ~10 s of 2 s waits at a vanish, then its board loaded at a wrong frame). Out from ~5,340, its next start at 6,000
+    'g47' = @{ all = (TimeOutSeat 1 4500); want_one = $true; want = @{ host = 'its packets its machine.s .*\(spoken\)'; p3 = 'its packets its machine.s .*\(spoken\)' };
+               m = @((M 'host' 0), (M 'p2' 4 (& $vanish 5700)), (M 'p3' 20)) }
+    'g47l'= @{ all = (TimeOutSeat 1 4500); want_one = $true; want = @{ host = 'its packets its machine.s .*\(spoken\)'; p3 = 'its packets its machine.s .*\(spoken\)' };
+               m = @((M 'host' 0), (M 'p2' 4 (& $leave 5700)), (M 'p3' 20)) }
+    'g47f'= @{ all = (TimeOutSeat 1 4500); want_one = $true; want = @{ host = 'its packets its machine.s .*\(spoken\)' };
+               m = @((M 'host' 0), (M 'p2' 4 (& $vanish 5700)), (M 'p3' 20 -Env $far)) }               # the same, a far player staying
     # --- a machine's board failing (GAMERUN_TEST_FAIL): the game stops there with the reason, its machine leaves with a
     # goodbye, the others play on (2026-11-27: a board gone on an error had left the room standing still)
     'g30' = @{ want = @{ host = 'said goodbye: its cabinet let go'; p3 = 'said goodbye: its cabinet let go' };
@@ -241,10 +251,13 @@ foreach ($case in $cases.Keys) {
         $tag = if ($case -match '(e|o)$' -and $case -notmatch '^g\d+$') { $case } else { "$case$mode" }
         $name = $tag # (-Only's: the case's own name)
         if ($Players) { $tag = "$tag-p$Players" }
+        if ($Netboard -eq 'sim') {
+            $tag = "$tag-sim"
+        }
         if ($Only -and $Only -notcontains $tag -and $Only -notcontains $name -and $Only -notcontains $case) { continue }
         Remove-Item "$out/$tag-*" -ErrorAction SilentlyContinue
         $game = "nc-$tag-$PID"
-        $common = @($roms, '--no-sound', '--no-2d', '--pace', '--input-delay', 'auto', '--frames', "$Frames",
+        $common = @($roms, '--netboard', $Netboard, '--no-sound', '--no-2d', '--pace', '--input-delay', 'auto', '--frames', "$Frames",
                     '--blocks', '999999999999')
         if ($mode -eq 'o') { $common += @('--net-one-board', '1') }
         if ($def.all) { $common += $def.all }
