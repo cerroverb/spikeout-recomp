@@ -344,13 +344,31 @@ of the game, even with the player's other addresses (its network's, its router's
   back to it, as every datagram did before, would lose ours again. Tested anew if it is lost in turn.
 - Its pace measured anew on the new way (LinePace, the round trip's floor). The room page says "Reaching NAME another way"
   where it had said "Trouble reaching"; the log file every step ("lost on its route", "its route moved from ... to ...").
-- On our relay, the straight routes are tested every 5 s and taken when one answers.
+- On a relay, the straight routes are tested every 5 s and taken when one answers (the other's relay isn't one: below).
 - Players only: a spectator's path and the arcade link's as before. The 3 s drop as before: a route is found in about
   1.2-1.8 s, inside it, so the host's way to a player can come back before it is let go.
 
 The bench: a line's `route=SEAT@FROM-TO` (only the way in use as the cut began; `cut=` now every address of that seat);
 net cases g44 (two players' way, both ways), g45 (the host's way to a player), g46 (one way only), both board modes; unit
 tests "a way gone dead in play" and "a way dead one way only".
+
+### The other player's relay taken for a straight way (2026-12-24)
+
+0.2.2 moved most of the relay's traffic to the side Cloudflare bills (relay to player): ~17 GB a day before it, ~29 after,
+with the same ~35 GB in all. A player's relay address looks like any address on the internet, so the search for a straight
+way (above) took it for one, "straight again", and kept it. Both players did, so each sent to the other's relay: every
+datagram billed (through one relay for both, half), the link shown DIRECT, and no really straight way tried again.
+
+Now a way through either relay counts as one (`Impl::by_relay`): ours, or the address the other's kStatus says its relay
+gave it. The straight ways are tried only once that status has come, never that address, and go on being tried while
+either relay is in use. A route lost with only relays answering: both sides choose the lower seat's (`route_cost`), one
+relay for both ways. The list says RELAY and the log "(its relay)".
+
+Two players whose routers let nothing in, each with a relay (tests/test_net.cpp, `TestLine::shut`): 0.2.2's code fails it
+(all billed, DIRECT), this passes, and finds the straight way within 12 s of the routers opening.
+
+Network effect: no protocol change, so 0.2.2 and this can play together (0.2.2's side still sends to the other's relay).
+Spectators and the arcade link keep the way that let them in, as before.
 
 ## Order of work
 

@@ -709,6 +709,56 @@ TEST_CASE("net session: a relay that comes to a player in the room is told to th
     CHECK_EQ(told.load(), 1);
 }
 
+// Two players whose routers let nothing in, each with a relay: the game through one relay both ways, half of it to a
+// player (what the relay bills). In 0.2.2 each took the other's relay for a straight way and sent there: all of it
+// billed, the link shown DIRECT, a really straight way never tried again. One opening later is still found.
+TEST_CASE("net session: the other player's relay is no straight way; a straight one is still found later") {
+    Seen host_seen, guest_seen;
+    LocalRelay host_relay, guest_relay;
+    CHECK(host_relay.ok() && guest_relay.ok());
+    Session host(host_seen.callbacks(), 42), guest(guest_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    CHECK(guest.listen());
+    host.use_relay({host_relay.server()}, "user", "password");
+    guest.use_relay({guest_relay.server()}, "user", "password");
+    CHECK(within(3000, [&] { return host.relay_address().has_value() && guest.relay_address().has_value(); }));
+    if (!host.relay_address() || !guest.relay_address()) return;
+    TestLine to_host, to_guest;
+    to_host.shut.push_back(host.port()), to_guest.shut.push_back(guest.port());
+    guest.set_test_line(to_host), host.set_test_line(to_guest);
+    host.expect(guest.candidates());
+    CHECK(guest.join({host.session_id(), 42, "host", 2, 1, false, Address{}, host.candidates()}, "guest"));
+    CHECK(within(8000, [&] { return host.all_seats_taken(); }));
+    if (!host.all_seats_taken()) return;
+    Session::Status status;
+    status.platform = Session::Status::Platform::windows;
+    host.set_status(status), guest.set_status(status);
+    host.start(StartInfo{});
+    CHECK(guest_seen.wait([&] { return guest_seen.started; }));
+    uint64_t f = 10;
+    const auto play = [&](int ms, const std::function<bool()>& done) {
+        return within(ms, [&] {
+            host.local_input(f, {static_cast<uint8_t>(f), 1, 2, 3}), guest.local_input(f, {static_cast<uint8_t>(f + 100), 4, 5, 6});
+            ++f, std::this_thread::sleep_for(std::chrono::milliseconds(12));
+            return done();
+        });
+    };
+    using Link = Session::SeatView::Link;
+    play(7000, [] { return false; }); // (past a second round of straight ways tried: every 5 s)
+    CHECK(host.seats()[1].link == Link::relay);
+    CHECK(guest.seats()[0].link == Link::relay);
+    const int billed = host_relay.in() + guest_relay.in(), sent = host_relay.asked() + guest_relay.asked();
+    play(2000, [] { return false; });
+    const int more_billed = host_relay.in() + guest_relay.in() - billed, more_sent = host_relay.asked() + guest_relay.asked() - sent;
+    CHECK(more_billed > 50);
+    CHECK(more_sent * 2 > more_billed); // (about as many; none of them in 0.2.2)
+    // The routers let them through: found, and the relays left.
+    guest.set_test_line(TestLine{}), host.set_test_line(TestLine{});
+    CHECK(play(12000, [&] { return host.seats()[1].link != Link::relay && guest.seats()[0].link != Link::relay; }));
+    std::lock_guard g(host_seen.lock);
+    CHECK(!host_seen.idle[1].has_value());
+}
+
 // A relay's address no longer kept: known gone (it was held for good before), so that another is asked for. A refusal of
 // another kind, or no answer, only once it has run out.
 TEST_CASE("turn: an address the relay no longer has is given up; an unanswered one once it runs out") {

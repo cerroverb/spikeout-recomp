@@ -59,6 +59,7 @@ struct TestLine {
     };
     std::vector<Cut> cuts;
     double mtu = 0, mtu_from = 0;
+    std::vector<uint16_t> shut; // (nothing sent straight to these ports arrives: a router letting nothing in; a relay's still does)
     double deaf_from = 0, deaf_to = 0; // (seconds: nothing that comes in is heard; with cut=0, this machine's internet gone)
 
     bool up_any() const {
