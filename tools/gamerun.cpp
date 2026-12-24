@@ -5437,7 +5437,7 @@ int main(int argc_given, char** argv_given) {
             }
             std::printf("net: offering \"%s\" for %u players (port %u)\n", o.net_host.c_str(), o.net_seats, session.port());
             if (welcome) {
-                tools::find_addresses(lobby, session, (*welcome)["turn"].as_bool(), log);
+                tools::find_addresses(lobby, session, *welcome, o.net_spectate, log);
                 const auto code = tools::lobby_offer(lobby, session, o.net_host, o.net_seats, !o.net_private);
                 if (!code) {
                     std::fprintf(stderr, "gamerun: the lobby didn't take the game\n");
@@ -5477,7 +5477,7 @@ int main(int argc_given, char** argv_given) {
                 std::fprintf(stderr, "gamerun: %s\n", session.error().c_str());
                 return 1;
             }
-            tools::find_addresses(lobby, session, (*welcome)["turn"].as_bool(), log);
+            tools::find_addresses(lobby, session, *welcome, o.net_spectate, log);
             if (!tools::lobby_join(lobby, session, build, o.net_join, "gamerun", error, o.net_spectate)) {
                 std::fprintf(stderr, "gamerun: can't join %s: %s\n", o.net_join.c_str(), error.c_str());
                 return 1;

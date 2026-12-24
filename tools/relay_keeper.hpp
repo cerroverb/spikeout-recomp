@@ -111,7 +111,7 @@ private:
         const auto welcome = answer(j, lobby, "welcome");
         if (!welcome || (*welcome)["t"].as_string() != "welcome") return void(j.why = "the lobby doesn't answer");
         if (!(*welcome)["turn"].as_bool()) return void((j.none = true, j.why = "the lobby has none to offer"));
-        lobby.send(turn_message());
+        lobby.send(turn_message(room.watch));
         const auto turn = answer(j, lobby, "turn");
         if (!turn) return void(j.why = "the lobby gave no login for it");
         if ((*turn)["t"].as_string() != "turn") return void(j.why = (*turn)["why"].as_string());

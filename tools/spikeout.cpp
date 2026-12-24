@@ -2793,6 +2793,7 @@ struct NetGame {
     std::chrono::steady_clock::time_point asked_at{}, told_at{}; // (joining or watching: since then no answer; last said then)
     mutable std::mutex lock;
     std::string status, code;
+    tools::RelayCap relay_cap; // (the relay used up for this month: said where a player is kept out by it)
     std::string alone_from; // (gone on without this player, or "THE OTHERS": said with the room's new code once listed)
     bool room_gone = false; // (and that room no longer there: ours under its code)
     bool back_online = false; // (our own room, our connection gone a while: said once listed again)
@@ -2820,6 +2821,14 @@ struct NetGame {
     std::string get_status() const {
         std::lock_guard guard(lock);
         return status;
+    }
+    void set_relay_cap(const tools::RelayCap& c) {
+        std::lock_guard guard(lock);
+        relay_cap = c;
+    }
+    tools::RelayCap get_relay_cap() const {
+        std::lock_guard guard(lock);
+        return relay_cap;
     }
     void fail(const std::string& why) {
         std::printf("net: failed: %s\n", why.c_str());
@@ -4225,6 +4234,7 @@ int main(int argc, char** argv) {
     bool join_refreshing = false, join_list_asked = false;
     auto join_refreshed = std::chrono::steady_clock::now(), join_asked_at = join_refreshed;
     int internet_from = 0, internet_total = 0; // the lobby's list: the page shown (from this game), and how many there are
+    std::string relay_back;                    // the relay used up: the day it is back, as the list says (empty: it isn't)
     int internet_others = 0;                   // and how many public games are on other versions
     std::vector<net::GameInfo> nearby_games;
     // This computer's cabinet (its first: board 0's settings and backup RAM,
@@ -4294,14 +4304,16 @@ int main(int argc, char** argv) {
             g->session().set_country((*welcome)["country"].as_string()); // (each player's flag in the seat list)
             if (!g->session().host(name, static_cast<uint8_t>(seats))) return g->fail("Can't offer a game: " + g->session().error());
             g->set_status("Finding our address on the internet...");
-            tools::find_addresses(*g->lobby, g->session(), (*welcome)["turn"].as_bool(), {});
+            const tools::RelayCap cap = tools::find_addresses(*g->lobby, g->session(), *welcome, false, {});
+            g->set_relay_cap(cap);
             const auto code = tools::lobby_offer(*g->lobby, g->session(), name, static_cast<uint8_t>(seats), listed);
             if (!code) return g->fail("The lobby didn't take the game");
             {
                 std::lock_guard guard(g->lock);
                 g->code = *code;
             }
-            g->set_status(std::string(listed ? "Listed on the internet" : "Private") + ": waiting for players");
+            g->set_status(!cap.back.empty() ? "Waiting. No relay until " + cap.back + ": some can't get in" // (the row holds ~60)
+                                            : std::string(listed ? "Listed on the internet" : "Private") + ": waiting for players");
             g->ready = true;
         });
     };
@@ -4332,7 +4344,7 @@ int main(int argc, char** argv) {
             g->session().set_country((*welcome)["country"].as_string());
             if (!g->session().listen()) return g->fail(g->session().error());
             g->set_status("Finding our address on the internet...");
-            tools::find_addresses(*g->lobby, g->session(), (*welcome)["turn"].as_bool(), {});
+            g->set_relay_cap(tools::find_addresses(*g->lobby, g->session(), *welcome, watch, {}));
             std::string error;
             if (!tools::lobby_join(*g->lobby, g->session(), build, code, name, error, watch))
                 return g->fail(std::string(watch ? "Can't watch " : "Can't join ") + code + ": " + error);
@@ -6095,6 +6107,7 @@ int main(int argc, char** argv) {
                 internet_games = (*answer)["games"].items();
                 internet_total = static_cast<int>((*answer)["total"].as_number()); // (0 from an older lobby: no pages)
                 internet_others = static_cast<int>((*answer)["others"].as_number(0));
+                relay_back = tools::relay_cap(*answer).back;
             }
             if (browser->failed()) lobby_note = "No internet lobby: " + browser->error();
             for (const net::Json& g : internet_games) {
@@ -6136,6 +6149,8 @@ int main(int argc, char** argv) {
                                    if (newer_version) menu.push(update_page_made());
                                }});
         }
+        if (!relay_back.empty())
+            p.items.push_back({"The relay is used up until " + relay_back + ": some games may be out of reach", "", {}, {}, {}, true});
         if (!lobby_note.empty()) p.items.push_back({lobby_note, "", {}, {}, {}, true});
         constexpr int kPage = 50; // (the lobby's)
         if (internet_from + kPage < internet_total)
@@ -7590,6 +7605,7 @@ int main(int argc, char** argv) {
                         internet_games = (*answer)["games"].items();
                         internet_total = static_cast<int>((*answer)["total"].as_number());
                         internet_others = static_cast<int>((*answer)["others"].as_number(0));
+                        relay_back = tools::relay_cap(*answer).back;
                         join_list_asked = false;
                     } else if (now - join_asked_at > std::chrono::seconds(30)) {
                         join_list_asked = false; // (no answer: asked again)
@@ -7641,7 +7657,13 @@ int main(int argc, char** argv) {
                 const net::Session::JoinTries tries = netgame->session().join_tries();
                 std::printf("net: no answer from the host's computer in %lld s: given up (%s)\n",
                             static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()), tries.text.c_str());
-                netgame->fail(std::string("No answer from the host's computer (") + (netgame->spectator ? "watching" : "joining") +
+                const tools::RelayCap cap = netgame->get_relay_cap();
+                if (!cap.back.empty() && cap.watchers)
+                    netgame->fail("Can't watch: relay kept for players until " + cap.back);
+                else if (!cap.back.empty())
+                    netgame->fail(tries.host_heard ? "Can't reach it: the relay is used up until " + cap.back
+                                                   : "Host gone, or needs the relay (used up until " + cap.back + ")");
+                else netgame->fail(std::string("No answer from the host's computer (") + (netgame->spectator ? "watching" : "joining") +
                               (tries.host_heard ? "): it's there, but your network and the host's block each other."
                                                 : "): it has probably closed the game or lost its connection."));
             } else if (now - netgame->told_at >= std::chrono::seconds(15)) {
@@ -7649,7 +7671,10 @@ int main(int argc, char** argv) {
                 const net::Session::JoinTries tries = netgame->session().join_tries();
                 std::printf("net: still waiting for the host's answer after %lld s (%s)\n",
                             static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()), tries.text.c_str());
-                netgame->set_status(tries.host_heard ? "The host is there, but hard to reach. Still trying..."
+                const tools::RelayCap cap = netgame->get_relay_cap();
+                netgame->set_status(!cap.back.empty() ? "Hard to reach: " + std::string(cap.watchers ? "relay kept for players" : "the relay is used up") +
+                                                            " until " + cap.back + "..."
+                                    : tries.host_heard ? "The host is there, but hard to reach. Still trying..."
                                                      : "No answer from the host: it may have gone. Still trying...");
             }
         }

@@ -30,7 +30,7 @@ struct RoomAsker {
     bool ours = false;
     uint64_t key = 0;                      // (Session::room_key)
     RoomReturn::Clock::time_point lost_at; // (a copy of the room older than that isn't the one the others went on in)
-    bool relay = false;
+    net::Json hello; // (the lobby's welcome: a relay or none)
     std::string country;
 
     // (an answer waited for in short steps: a player going on alone isn't held by it)
@@ -46,7 +46,7 @@ struct RoomAsker {
         lobby->connect(hex64(build), name, url);
         const auto welcome = answer("welcome", 10000, stop);
         if (!welcome || (*welcome)["t"].as_string() != "welcome") return Ask::no_lobby;
-        relay = (*welcome)["turn"].as_bool(), country = (*welcome)["country"].as_string();
+        hello = *welcome, country = (*welcome)["country"].as_string();
         if (ours) return whose(stop);
         // (a join with no addresses: only whether the room is there and whose it is; the host hears of nobody)
         net::Json m = net::Json::object();
@@ -89,7 +89,7 @@ inline RoomReturn::Join join_again(RoomAsker& asker, net::Session& session, cons
     using Clock = RoomReturn::Clock;
     session.set_country(asker.country);
     if (!session.listen()) return Join::failed;
-    find_addresses(*asker.lobby, session, asker.relay, {});
+    find_addresses(*asker.lobby, session, asker.hello, false, {});
     if (stop) return Join::failed;
     std::string error;
     if (!lobby_join(*asker.lobby, session, asker.build, asker.code, asker.name, error))
