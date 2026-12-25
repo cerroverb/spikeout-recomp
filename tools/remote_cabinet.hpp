@@ -217,7 +217,17 @@ constexpr std::pair<uint32_t, uint32_t> kCabinetOwn[] = {
     {0x1C8003, 0x1C8004}, {0x1CC003, 0x1CC004},
     // (the header task kHeaderWorld's fields: its HUD object, each cabinet's own (its flags word changes with its own timing:
     // a third cabinet's 9 frames after the others', 2026-11-07, tools/onepc-diff.ps1); bit 0 of its word 0 on the master, 1 on a slave)
-    {0x11CF80, 0x11D000}};
+    {0x11CF80, 0x11D000},
+    // (the 2D task's entry in the task list (its routine 0x135C0, 0x200 bytes), whole: the HUD's bar over its own player's
+    // enemy (0x1ADE8, +0x2C-0x53) and its screens' steps. This board's before: a made cabinet drew this player's bar, its
+    // own bar's pictures went from its picture list (0x1873C4) unused, and a banner unpacked them again, 2.1 M cycles its
+    // real cabinet didn't take: a frame taken for lost, a count behind for good (tools/onepc-net-tests.ps1 leave3,
+    // vanish3, 2026-12-24))
+    {0x11CC80, 0x11CE80},
+    // (how its own player went down: 1 knocked out, 0 out of time (0x22608, 0x5B938, each written only for the cabinet's
+    // own player): which message its continue shows (0x16884). A side run set it and it was lost at its end: a made
+    // cabinet showed the time-up one, its pictures unpacked at another count than its real cabinet's (the same tests))
+    {0x1061AE, 0x1061AF}};
 
 // A player's object (0..3), an enemy's (0..7).
 constexpr uint32_t player_object(std::size_t seat) { return 0x1A0000 + 0x4000 * static_cast<uint32_t>(seat); }
@@ -1470,6 +1480,12 @@ inline void Cabinets::side_run(Exec& e, Remote& r, uint32_t pc, uint32_t* flags,
             std::snprintf(b, sizeof b, " %04x", static_cast<unsigned>(h & 0xFFFF));
             line += b;
         }
+        if (unsigned lo = 0, hi = 0; std::sscanf(std::getenv("OWN_2D_LOG"), "%x-%x", &lo, &hi) == 2) // (LO-HI: those bytes too)
+            for (uint32_t i = lo; i < hi; ++i) {
+                char b[4];
+                std::snprintf(b, sizeof b, i % 4 ? "%02x" : " %02x", e.bus.read8(i));
+                line += b;
+            }
         std::printf("%s\n", line.c_str());
     }
     if (flags) *flags = e.bus.read32(character ? character : aside.cpu.gpr[14]);

@@ -15,7 +15,7 @@
 # Outputs go to build/onepc/tests. Run from PowerShell with the toolchain's PATH (CLAUDE.md).
 # -Netboard sim: on the simulated network board (docs/sim-board.md): the boards at once, each run against every cabinet whole
 # on that board too (its own reference run beside it), a few runs at a time. -Data: where build/onepc's and build/linkstudy's states are.
-param([string[]]$Only, [switch]$Prepare, [string]$Exe, [ValidateSet('real', 'sim')][string]$Netboard = 'real', [string]$Data = 'build')
+param([string[]]$Only, [switch]$Prepare, [string]$Exe, [ValidateSet('real', 'sim')][string]$Netboard = 'sim', [string]$Data = 'build')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -94,6 +94,7 @@ $run = {
 }
 $running = @()
 $fourRef = $null
+$notRun = @() # (its state missing: said and counted as a failure, never passed over in silence, 2026-12-24)
 foreach ($t in $tests) {
     if ($Only -and $Only -notcontains $t[0]) { continue }
     if ($sim) { # (the camera recording and slave-apart's state are of real-board runs, whose frames differ: the cabinet's own camera)
@@ -101,9 +102,9 @@ foreach ($t in $tests) {
         $at = [array]::IndexOf($t[4], '--one-board-camera')
         if ($at -ge 0) { $t[4] = @(for ($k = 0; $k -lt $t[4].Count; $k++) { if ($k -ne $at -and $k -ne $at + 1) { $t[4][$k] } }) }
     }
-    if (-not $have -and $t[4] -contains '--one-board-camera') { continue } # (its camera recording: an older test's)
+    if (-not $have -and $t[4] -contains '--one-board-camera') { $notRun += "$($t[0]) (no $dir/cam3.rec)"; continue } # (its camera recording: an older test's)
     if ($t[1] -eq 'four') {
-        if (-not (Test-Path $four)) { continue }
+        if (-not (Test-Path $four)) { $notRun += "$($t[0]) (no $four)"; continue }
         $base = @('--boards', '4', '--no-sound', '--no-2d', '--load-state', $four, '--blocks', $t[2]) + $board
         if (-not $fourRef) { $fourRef = Start-Job -ArgumentList $root, $exe, $roms, ($base + @('--one-board', '3@99999999')), "$out/four-ref.txt" $run }
         Room
@@ -149,7 +150,10 @@ foreach ($r in $running) {
     }
     $reference, $refEnd = $references[$r.RefFile]
     $frames = { param($b) Select-String -Path $file -Pattern (& $pattern $b) | ForEach-Object { , @([int]$_.Matches[0].Groups[1].Value, $_.Matches[0].Groups[2].Value) } }
-    $mine = & $frames $stay
+    $mine = @(& $frames $stay)
+    if (-not $mine.Count) { # (stuck or stopped before its first frame came out)
+        "$name  board ${stay}: NO FRAMES: $((Get-Content $file -Tail 1))"; $failed++; continue
+    }
     $spec = ($r.Test[4][[array]::IndexOf($r.Test[4], '--one-board') + 1]) -split '@'
     $leaveLast = (& $frames ([int]$spec[0]) | Select-Object -Last 1)[0]
     # (up to the last frame both boards ran: a shadow at its block limit before the other, the other on alone)
@@ -172,4 +176,6 @@ foreach ($r in $running) {
     if ($faults.Count) { $faults; $failed++ }
     if (Select-String -Path $file, $r.RefFile -Pattern '^STUCK' -Quiet) { "  ${name}: STUCK (it or its reference)"; $failed++ }
 }
-if ($failed) { "$failed run(s) not the same"; exit 1 }
+foreach ($n in $notRun) { "NOT RUN: $n"; $failed++ }
+if ($failed) { "$failed run(s) not the same or not run"; exit 1 }
+"all the same"

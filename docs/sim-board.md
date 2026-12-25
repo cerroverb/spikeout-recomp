@@ -63,7 +63,7 @@ cabinets, joins and host changes (step 3, below).
 ## Step 2: every board, with rollback (2026-12-23)
 
 Behind a test switch: `--netboard sim`, in gamerun and the window, for network play with every board on every PC. The
-real board stays the default. One board a PC isn't available with it (gamerun says so; the window runs every board).
+real board stayed the default then (now: "The default", below). One board a PC isn't available with it (gamerun says so; the window runs every board).
 Machines on different boards can't join each other: `tools::build_id` already had the kind of board in it.
 
 ### The link
@@ -269,9 +269,91 @@ Repeated with both, one board: g47o and g20o three times each, then g47lo, g47fo
 18 runs pass, no packet differing. A vanish fell in a hand-back's window again in g47o's second run and in g47fo: its packet was waited for
 151 and 154 ms, in place of 2,004. g20o's fault was rare, so its three clean runs don't prove much; the unit test does.
 
+### Step 5: what the full test found (2026-12-24)
+
+- **leave3 and vanish3: the machines a count apart for good** (three players, one board a PC; one leaves, another joins). Twenty seconds after
+  a shadow was handed back, the staying board took a frame of a made cabinet for lost that its real cabinet never lost: a count's work of
+  3.72 M cycles, its real cost 1.58 M. The rule (over 4/5 of a frame: lost) was right, the work was not: bytes a cabinet keeps for itself
+  were missing from the made cabinet's own (`remote::kCabinetOwn`):
+  - `0x11CC80-0x11CE80`, the 2D task's entry in the task list: the bar over its own player's enemy, its screens' message script. The made
+    cabinet drew this board's bar; the pictures of its own fell out of its picture list unused and had to be unpacked again.
+  - `0x1061AE`, how its own player went down (1 knocked out, 0 out of time). A side run set it, then lost it at its end: the made cabinet showed
+    the time-up message where its real one showed the knocked-out one, unpacking its pictures at another count.
+
+  With both, over 1,050 counts the made cabinet's long counts and its two lost frames are the real one's. In code both boards share, so in the
+  released game too: only the timing kept the real board's suite from showing it. Every board whole is not affected.
+  Found with `OWN_2D_LOG=LO-HI` (those bytes of the real board and of the made one, by count) and `--watch-write`'s cycle and call stack. A long
+  step its real cabinet doesn't have: look for a byte missing from the own list first.
+- **onepc-tests master-auto2 stood still for good on the real board.** Only with the boards taking turns (gamerun without `--parallel`, no real
+  game): the wait for the staying board's frame end added with step 4 (`Game::after_end`) kept the turn the other needed. The turn is given
+  away meanwhile now. Whether a hand-back falls there depends on the start state: the older one never did.
+- **onepc-tests passed over cases in silence**: the four-player ones without their state, and it broke off at a run with no frames. Both count as
+  failures now. The older `cam3.rec` (a recording of the camera made by an older build) gave three false differences: record it anew after
+  a change that moves the game.
+
+**A far player's cabinets handed back in the middle of an area's start (net-cases g23o).** On the simulated board the far
+player's machine parted from the others 3-4 frames after its hand-back, in every run (three recovered, two did not); the
+hash check said nothing (one board a PC compares no shared game there), only the made-packet check. The packets
+(NODE_DUMP): in an area's start every cabinet's records stop, the game's mode 7 already, and all start again together at
+one count, from zeros; the cabinets handed back four counts before never saw it here. Two causes, both the rule's
+(rules_each), on either board: the 300 calm frames were a count of the rule's calls, and a frame rollback ran again was
+counted again, so the machine going back most was there first (7373-7385, the others 7432-7494; the real board's far
+machine 7391-7396, just past the start: passed by luck); and nothing asked whether the records ran. Now the calm is by the
+frame's number, and a hand-back waits until this board's records have run 30 frames.
+
+**The dropout (the internet case "stall"), 2026-12-24.** 1.5 s of nothing from a player, then its inputs: the host goes back
+and runs 76-85 frames again at once. On this PC, two runs each: 173 and 193 ms on the simulated board (2.1-2.3 ms a frame),
+263 and 330 ms on the real one (3.3-4.3). The Codespace host on the real board: 494 ms. Spreading it over several frames:
+not needed here; the internet case on both boards decides.
+
+**The dropout over the internet, 2026-12-25.** The host's longest gap was 392, then 499 ms (the case's limit: 300), as on the real
+board (494). Everyone stayed in step. The owner's decision: 0.3.0 is released without a change here; a later update takes it up.
+
+**Two shadows' states, the later frame's come first (room-return-tests h3o).** A shadow whose state came in time was loaded while another
+board's, of an earlier frame, was still to come; that one then went back past it. Now it waits as a late one does
+(`earlier_pending`). `ONEBOARD_EARLIER_OLD=1`: as before; `ONEBOARD_LATE_TEST_SEAT=S` makes the case.
+
+**One board and a far player: 52.3 fps for good (net-window-matrix `-Modes every,one`, 110 ms away).** Before a hand-back no guesses are
+made until nothing guessed can still be gone back for. That asked for the inputs of the frame now, which over a distance come just in time
+and never before: the hand-back was never made, and the far player's machine, a little ahead, slowed for it. An old fault, the same on
+the real board. Now it asks only for the frames up to 3 past the one the window began at (`window_settled`, `kGuessedPast`), and a
+window begun but not used is let go when the calm ends. `ONEBOARD_SWITCH_NOW_OLD=1`: as before. Measured, no packet differing in any:
+
+| | Average fps | Slow seconds | Handed back at frame |
+|---|---|---|---|
+| Now | 57.35 / 57.53 | 2 / 1 | 4749 |
+| Before | 55.87 / 56.03 | 38 / 35 | 6597 |
+
+With the one-board player as host: 56.8 / 56.9, and about 2 s at 28 fps where the test raises the distance at once. Not looked into.
+
+**The internet cases, 2026-12-25** (this PC and two Codespaces, before the change above): 11 of 12 pass, all but the dropout; no hash and no
+made packet differing in any. The relay case got no answer from the relay on this PC in one run and passed the next: cause not known.
+
+**The real board, set aside until after 0.3.0** (the owner's decision). Its short suites pass; of the one-board net-cases 46 of 48 run passed. Failed: g17o
+(another player takes a left seat: the joiner's link count stops for good, a real fault) and g36o (54.98 / 54.89 fps, limit 55).
+
+**The last run, 2026-12-25, with all of the above in:** the unit tests, onepc-tests, onepc-net-tests (and `-LeaverFirst`), spectate-tests, the
+one-board room-return-tests and all 53 one-board net-cases pass.
+
+### The default (2026-12-25)
+
+Network play runs on the simulated board, in the window and gamerun, with no switch (protocol 23: everyone must update). `--netboard real`: the real
+one, for tests; the two can't join each other.
+
+- **A game played alone stays on the real board.** Every save made so far holds that board's state, and would not load otherwise; nothing in it changed
+  (855 frames from power-on and 442 from an old save, the same RAM each frame).
+- **gamerun with `--load-state` or `--net-replay`** takes the board from the file: a recording made on the simulated board runs on it, the
+  players' older ones on the real one.
+- The network test scripts' `-Netboard` is `sim` now; `-Netboard real` for the real one.
+
+**The internet with the default, 2026-12-25** (UK, India and this PC, no switch): relay, two, vanish, oneboard-rb, mixed, mixed-host1 and oneboard all
+in step, no made packet differing on any machine; the longest gap 283 ms. The morning's `oneboard` had run on the real board (the case doesn't take
+`NET_EXTRA`). Without rollback, a test's setting only, that case runs at 39-42 fps on either board: every frame waits for a player 135 ms away;
+its longest stop 283 ms, against 1,243 on the real one.
+
 ## Left
 
-- Step 5: the internet cases, `onepc-net-tests` and the every-board suites again with the final code; then the default.
+- After 0.3.0: the dropout's catch-up; the real board's remaining tests, g17o first.
 - The meetings' number (above). In the window, time waited at a frame's end counts as the board's own work.
 
 The real board stays, selectable, as the reference.

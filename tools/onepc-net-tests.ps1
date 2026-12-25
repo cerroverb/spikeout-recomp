@@ -20,13 +20,14 @@
 # seats from four-8000.state, each other cabinet held until calm, seat 3's coin at 8,600; three: three seats from power-on,
 # the third player joining at 4,600: the rules following each other cabinet. Outputs go to build/onepc/net. Run from PowerShell with the
 # toolchain's PATH (CLAUDE.md); it loads every core for several minutes.
-param([string[]]$Only, [string]$Exe, [switch]$LeaverFirst) # (-Exe: another gamerun, e.g. build-jit/gamerun-jit.exe;
+param([string[]]$Only, [string]$Exe, [switch]$LeaverFirst, [ValidateSet('real', 'sim')][string]$Netboard = 'sim', [string]$Data = 'build') # (-Exe: another gamerun, e.g. build-jit/gamerun-jit.exe;
 # -LeaverFirst: leave3/vanish3's leaver joins before player 2, so it has seat 2: the seats as a race of the joins may give them)
+# -Netboard sim: on the simulated network board (docs/sim-board.md), outputs in build/onepc/net-sim; -Data: where the states and ROMs are.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 $exe = if ($Exe) { $Exe } elseif (Test-Path build/gamerun.exe) { 'build/gamerun.exe' } else { 'build/gamerun' }
-$out = 'build/onepc/net'
+$out = if ($Netboard -eq 'sim') { 'build/onepc/net-sim' } else { 'build/onepc/net' }
 New-Item -ItemType Directory -Force $out | Out-Null
 $mash = (Get-Content -Raw tools/onepc-mash-presses.txt).Trim() -split '\s+'
 $auto = @('--one-board-auto')
@@ -39,15 +40,15 @@ $three = $poweron + @('--poke', '2:10019E=2@0:3000', '--press', '2:coin@4600', '
 
 # Name, seats, state, blocks, hand-over frame, options of every run (presses), options of the network runs.
 $tests = @(
-    @('two',   2, 'build/onepc/mash-5990.state',           1400000000, 6000,  $mash, @()),
-    @('four',  4, 'build/linkstudy/four2/four-8000.state', 700000000,  8100,  @(), @()),
-    @('apart', 2, 'build/onepc/mash-10890.state',          1400000000, 10900, $mash, $auto),
-    @('coin1', 2, 'build/onepc/mash-5990.state',           700000000,  6000,  ($mash + @('--press', '1:coin@6100')), $auto),
-    @('coin0', 2, 'build/onepc/mash-5990.state',           700000000,  6000,  ($mash + @('--press', '0:coin@6100')), $auto),
+    @('two',   2, "$Data/onepc/mash-5990.state",           1400000000, 6000,  $mash, @()),
+    @('four',  4, "$Data/linkstudy/four2/four-8000.state", 700000000,  8100,  @(), @()),
+    @('apart', 2, "$Data/onepc/mash-10890.state",          1400000000, 10900, $mash, $auto),
+    @('coin1', 2, "$Data/onepc/mash-5990.state",           700000000,  6000,  ($mash + @('--press', '1:coin@6100')), $auto),
+    @('coin0', 2, "$Data/onepc/mash-5990.state",           700000000,  6000,  ($mash + @('--press', '0:coin@6100')), $auto),
     @('poweron', 2, '',                                    5000000000, 100,   $poweron, ($auto + @('--one-board-held'))),
     @('late1', 2, '',                                      5000000000, 100,   ($poweron + @('--press', '1:coin@6100')), ($auto + @('--one-board-held'))),
     @('late0', 2, '',                                      5000000000, 100,   ($poweron + @('--press', '0:coin@6100')), ($auto + @('--one-board-held'))),
-    @('fourauto', 4, 'build/linkstudy/four2/four-8000.state', 1100000000, 8100, @('--press', '2:coin@8600'), ($auto + @('--one-board-held'))),
+    @('fourauto', 4, "$Data/linkstudy/four2/four-8000.state", 1100000000, 8100, @('--press', '2:coin@8600'), ($auto + @('--one-board-held'))),
     @('three', 3, '',                                      5000000000, 100,   $three, ($auto + @('--one-board-held')))
 )
 $pattern = { param($b) "^board $b frame (\d+): RAM (\w+)" }
@@ -58,7 +59,7 @@ foreach ($t in $tests) {
     if ($Only -and $Only -notcontains $name) { continue }
     if ($state -and -not (Test-Path $state)) { "$name : no $state, skipped"; continue }
     $from_state = if ($state) { @('--load-state', $state) } else { @() } # (none: from power-on)
-    $common = @('build/roms/spikeofe', '--no-sound', '--no-2d') + $from_state + @('--blocks', "$blocks", '--input-delay', '2', '--frame-hashes') + $every
+    $common = @("$Data/roms/spikeofe", '--netboard', $Netboard, '--no-sound', '--no-2d') + $from_state + @('--blocks', "$blocks", '--input-delay', '2', '--frame-hashes') + $every
     $game = "onepc-$name-$PID"
     $procs = @(Start-Process $exe -ArgumentList ($common + @('--boards', "$seats", '--parallel', '--one-board', '1@99999999')) -RedirectStandardOutput "$out/$name-ref.txt" -NoNewWindow -PassThru)
     $procs += Start-Process $exe -ArgumentList ($common + $net + @('--net-host', $game, '--seats', "$seats", '--net-one-board', "$from")) -RedirectStandardOutput "$out/$name-0.txt" -RedirectStandardError "$out/$name-0.err" -NoNewWindow -PassThru
@@ -129,7 +130,7 @@ foreach ($t in $leaves) {
     $name, $seats, $presses, $leave, $end, $how = $t
     if ($Only -and $Only -notcontains $name) { continue }
     $game = "onepc-$name-$PID"
-    $common = @('build/roms/spikeofe', '--no-sound', '--no-2d', '--input-delay', '2', '--blocks', '30000000000', '--frame-hashes') + $presses
+    $common = @("$Data/roms/spikeofe", '--netboard', $Netboard, '--no-sound', '--no-2d', '--input-delay', '2', '--blocks', '30000000000', '--frame-hashes') + $presses
     $net = $auto + @('--one-board-held', '--net-one-board', '100')
     $stay = @(Start-Process $exe -ArgumentList ($common + $net + @('--frames', "$($end + 10000)", '--net-host', $game, '--seats', "$seats")) -RedirectStandardOutput "$out/$name-0.txt" -RedirectStandardError "$out/$name-0.err" -NoNewWindow -PassThru)
     Start-Sleep -Milliseconds 500
@@ -144,7 +145,7 @@ foreach ($t in $leaves) {
     $l.WaitForExit()
     if ($how -eq 'vanish') { Start-Sleep -Seconds 6 } # (gone without a word: the others drop it after 3 seconds)
     $joiner = $seats
-    $j = Start-Process $exe -ArgumentList @('build/roms/spikeofe', '--no-sound', '--no-2d', '--input-delay', '2', '--blocks', '30000000000', '--frames', "$end", '--frame-hashes', '--net-join', $game) -RedirectStandardOutput "$out/$name-$joiner.txt" -RedirectStandardError "$out/$name-$joiner.err" -NoNewWindow -PassThru
+    $j = Start-Process $exe -ArgumentList @("$Data/roms/spikeofe", '--netboard', $Netboard, '--no-sound', '--no-2d', '--input-delay', '2', '--blocks', '30000000000', '--frames', "$end", '--frame-hashes', '--net-join', $game) -RedirectStandardOutput "$out/$name-$joiner.txt" -RedirectStandardError "$out/$name-$joiner.err" -NoNewWindow -PassThru
     $j.WaitForExit(); $stay | ForEach-Object { $_.WaitForExit() }
     $all = @{}
     foreach ($k in 0..$joiner) { $all[$k] = & $hashes "$out/$name-$k.txt" }

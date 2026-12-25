@@ -1,6 +1,6 @@
 // spikeout: the recompiled game in a window (SDL3).
 //
-//   spikeout <rom_dir> [--scale N] [--netboard sim] [--frames N] [--mute] [--quads]
+//   spikeout <rom_dir> [--scale N] [--netboard sim|real] [--frames N] [--mute] [--quads]
 //                     [--midi-burst] [--dma-instant] [--sound-volume N] [--music-volume N]
 //                     [--boards N] [--no-gpu] [--soft-3d] [--render-scale N] [--fifo]
 //                     [--sleep-pacing]
@@ -369,7 +369,11 @@ struct Shared {
     // save); one at a time, joined before the next and at exit (declared after what it uses: destroyed first)
     std::jthread save_writer;
     bool net_save_key = false; // --net-save-key: F9 in network play saves every cabinet (spikeout-net-<frame>.state), for gamerun
-    bool real_netboard = true;
+    // The network board of a network game: the simulated one (m3::SimNetBoard, docs/sim-board.md), or --netboard real.
+    bool real_netboard = false;
+    // And of a game alone: the real one (m3::CommBoard), as every save made so far has it; --netboard sim: simulated too.
+    bool real_netboard_alone = true;
+    bool real_board_now() const { return netplay ? real_netboard : real_netboard_alone; }
     bool old_link = false; // --net-old-link: the link before the ring model (docs/fidelity.md)
     bool fog_over_nothing = false; // --fog-over-nothing: scroll fog with no 3D too, as Supermodel (docs/fidelity.md)
     std::atomic<bool> quads{false}; // draw quads whole
@@ -1069,7 +1073,7 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
         }
     }
     if (shared.direct) bus.use_netboard(tools::direct_netboard(*shared.direct)); // (direct connect: the room's link)
-    else if (shared.real_netboard) {
+    else if (shared.real_board_now()) {
         m3::CommBoardOptions options;
         if (shared.old_link) options.use_old_link();
         bus.use_netboard(std::make_unique<m3::CommBoard>(ring ? ring->port(index) : nullptr, options));
@@ -2952,7 +2956,7 @@ int main(int argc, char** argv) {
     const char* dir = nullptr;
     std::string record_path, load_state;
     int scale = 0, cli_render_scale = 0, cli_sound = -1, cli_music = -1;
-    bool real_netboard = true, old_link = false, fog_over_nothing = false;
+    bool real_netboard = false, real_netboard_alone = true, old_link = false, fog_over_nothing = false;
     bool net_save_key = false; // --net-save-key
     Shared::OneBoard net_one_board = Shared::OneBoard::automatic; // --net-every-board, --net-one-board (Auto: the default)
     uint64_t net_rollback = 0; // --net-rollback N (tools::rollback; every board here: no one board then)
@@ -2965,7 +2969,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--scale" && i + 1 < argc) scale = std::max(1, std::atoi(argv[++i]));
-        else if (arg == "--netboard" && i + 1 < argc) real_netboard = std::string(argv[++i]) == "real";
+        else if (arg == "--netboard" && i + 1 < argc) real_netboard = real_netboard_alone = std::string(argv[++i]) == "real";
         else if (arg == "--net-old-link") old_link = true;
         else if (arg == "--net-save-key") net_save_key = true; // (F9 in network play: every cabinet in a file, for gamerun)
         else if (arg == "--net-one-board") net_one_board = Shared::OneBoard::always;
@@ -3471,7 +3475,7 @@ int main(int argc, char** argv) {
     shared.max_frames = max_frames;
     shared.record_path = record_path;
     shared.load_path = shared.last_state = load_state;
-    shared.real_netboard = real_netboard;
+    shared.real_netboard = real_netboard, shared.real_netboard_alone = real_netboard_alone;
     shared.old_link = old_link;
     shared.net_save_key = net_save_key;
     shared.one_board = net_one_board;
@@ -3640,7 +3644,7 @@ int main(int argc, char** argv) {
         if (boards > 1) ring = std::make_unique<m3::LinkRing>(boards);
         shared.ring = ring.get();
         if (shared.netplay) { // network play: the boards at once, the link's packets a slice late (as gamerun --parallel)
-            ring->set_meets(!shared.real_netboard); // (--netboard sim, a test switch: docs/sim-board.md)
+            ring->set_meets(!shared.real_netboard); // (docs/sim-board.md)
             ring->set_deferred(true);
             ring->set_latency((recomp::FrameTiming().frame_cycles() * kTurnLines + recomp::FrameTiming::kLines - 1) /
                               recomp::FrameTiming::kLines);
@@ -3760,7 +3764,6 @@ int main(int argc, char** argv) {
         shared.one_board_parts = {}, shared.one_board_wanted = false, shared.one_board_back = false, shared.one_board_frame = ~0ull;
         shared.backup_bases.clear(); // (every machine sent its whole first again)
         if (shared.netplay) turns->set_ring(ring.get());
-        // (the simulated network board: every board only, for now)
         if (shared.netplay && shared.one_board != Shared::OneBoard::never && boards >= 2) { // (a spectator's too: by its power)
             shared.one_board_game = std::make_unique<tools::one_board::Game>();
             shared.one_board_game->set_turns(turns.get()); // (a shadow's hand-back waited for at the meetings)
@@ -4074,7 +4077,7 @@ int main(int argc, char** argv) {
         try {
             const std::vector<recomp::FunctionEntry> functions = tools::game_functions();
             m3::Bus spare(roms);
-            if (shared.real_netboard) { // (its network board as run_game gives the boards: the state has its part)
+            if (shared.real_netboard_alone) { // (a game alone's; its network board as run_game gives the boards: the state has its part)
                 m3::CommBoardOptions options;
                 if (shared.old_link) options.use_old_link();
                 spare.use_netboard(std::make_unique<m3::CommBoard>(nullptr, options));

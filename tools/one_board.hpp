@@ -284,6 +284,21 @@ public:
         return n ? std::max<uint64_t>(std::strtoull(n, nullptr, 0), 11) : uint64_t{300};
     }();
 
+    // (frames this board's records run before a hand-back: past an area's start, when they begin again; rules_each)
+    static constexpr uint64_t kRecordsFor = 30;
+    // How many frames something has held, the one asked about too. A frame run again counts once; not asked about for a
+    // while (a cabinet spoken for, made, its seat empty meanwhile): from the start again.
+    struct Held {
+        uint64_t from = 0, last = 0; // (the first of them, 0 none; the last asked about)
+    };
+    static uint64_t held_for(Held& h, bool holds, uint64_t frame) {
+        const bool gap = frame > h.last + 30;
+        h.last = frame;
+        if (!holds) return h.from = 0;
+        if (h.from == 0 || gap || frame < h.from) h.from = frame;
+        return frame - h.from + 1;
+    }
+
     // Before the boards run: every board's Board, by index.
     void set_up(std::vector<Board*> boards, Settings settings) {
         boards_ = std::move(boards);
@@ -448,10 +463,15 @@ public:
     // simulated network board, where they meet at each end, the room stood still (net-cases g17o, 2026-12-23).
     // (tests: ONEBOARD_LATE_END_US=N has the staying board end each frame N us late, so that a switch falls there;
     // ONEBOARD_NO_END_WAIT=1 leaves this wait out)
-    void after_end(const Board& other) {
+    // Boards taking turns (gamerun without --parallel): the turn given away meanwhile. Kept, the staying board could never end
+    // its frame: both stood still for good (onepc-tests master-auto2, 2026-12-24).
+    void after_end(const Board& m, const Board& other) {
         static const bool off = std::getenv("ONEBOARD_NO_END_WAIT") != nullptr;
         if (off) return;
-        while (other.end_due.load(std::memory_order_acquire) && !(turns_ && (turns_->aborted() || turns_->finished(other.index)))) std::this_thread::yield();
+        while (other.end_due.load(std::memory_order_acquire) && !(turns_ && (turns_->aborted() || turns_->finished(other.index)))) {
+            if (turns_ && turns_->taking_turns()) turns_->pass(m.index);
+            else std::this_thread::yield();
+        }
     }
 
     // A board that goes, at the end of the hand-over's frame (no camera recording): handed over as a shadow is,
@@ -470,7 +490,7 @@ public:
     // from there. True: on as a shadow again (resume from its state); false: it stops (`why` set if empty).
     bool handed_back(Board& m, Turns& turns, uint32_t count, std::string& why) {
         Board& other = *boards_[m.peer];
-        if (m.ended) after_end(other); // (stopped in the next frame's first lines)
+        if (m.ended) after_end(m, other); // (stopped in the next frame's first lines)
         m.shadowing = false;
         m.seen.store(0, std::memory_order_release); // (made by side runs from here: none of its own until whole again)
         if (m.keep_ram) { // (its main board itself handed over (--one-board with no camera recording): as a drop's)
@@ -594,9 +614,26 @@ public:
         return true;
     }
     // (lock_ held) Seat `gone`'s window begun; and closed to being let go, its hand-back about to be asked for (false: let go since).
-    void open_window(std::size_t gone) {
+    void open_window(std::size_t gone, uint64_t frame) {
         if (no_guess_.count(gone)) return;
-        no_guess_[gone] = ~0ull, opened_.insert(gone);
+        no_guess_[gone] = ~0ull, opened_.insert(gone), opened_at_[gone] = frame;
+    }
+    // (no lock held) Whether nothing guessed can still be gone back for, seat `gone`'s window open: every frame up to kGuessedPast
+    // beyond the one it began at in, none guessed wrong; nothing after them was guessed. Not the frame now: with no guesses this
+    // machine runs as a far player's buttons come, each in time for its frame's end and not before, and that player's machine,
+    // a little ahead, slows for it: the frame now was never in here, no switch was ever made and the room ran at 52.3 for good
+    // (tools/net-window-matrix.ps1 -Modes every,one, 110 ms away, 2026-12-25; the real board's the same).
+    static constexpr uint64_t kGuessedPast = 3; // (the boards meet within a frame: another guessed one frame on at most)
+    bool window_settled(std::size_t gone, uint64_t frame) const {
+        static const bool old = std::getenv("ONEBOARD_SWITCH_NOW_OLD") != nullptr; // (tests: as before)
+        uint64_t through = frame;
+        if (!old) {
+            std::lock_guard guard(lock_);
+            const auto window = no_guess_.find(gone); // (one of a switch before, ending at a frame: guesses after it)
+            if (const auto it = opened_at_.find(gone); it != opened_at_.end() && window != no_guess_.end() && window->second == ~0ull)
+                through = std::min(frame, it->second + kGuessedPast);
+        }
+        return settings_.settled(through);
     }
     bool keep_window(std::size_t gone) {
         if (!no_guess_.count(gone)) return false;
@@ -805,6 +842,7 @@ public:
     // Torn down (tear_down), to be set up again with another board staying (a spectator watching another player: its
     // board, whole now, stays; the one that stayed goes): what each board and the module kept of the last set-up let go.
     void again() {
+        calm_.clear(), records_from_ = {};
         for (Board* b : boards_) {
             std::lock_guard guard(b->cabinets_lock);
             b->own_seed.clear(), b->done_seed.clear(), b->ram_at.clear();
@@ -817,7 +855,7 @@ public:
         std::lock_guard guard(lock_);
         shadow_frame_ = ~0ull;
         late_.clear();
-        no_guess_.clear(), opened_.clear();
+        no_guess_.clear(), opened_.clear(), opened_at_.clear();
         master_ready_ = false;
     }
 
@@ -994,6 +1032,8 @@ public:
                 // (a slow player's, 0.6 s: the room held, net-cases g18o), then, still not settled, asked again for a later
                 // frame: of a player leaving, whose parting state is the only one there will be, none came and each ask
                 // waited up to 30 s, the room standing (g23ho, the host leaving with a far player in), 2026-11-29)
+                if (want != ~0ull && f == want && rolling() && late_test_seat() && late_test_seat() != m.index + 1)
+                    for (int ms = 0; ms < 500 && !settings_.settled(want); ++ms) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if (want != ~0ull && f == want && rolling() && !settings_.settled(want)) {
                     bool parting = false;
                     {
@@ -1028,7 +1068,15 @@ public:
                     // it together once every state has come (one loaded there, that frame couldn't be gone back to);
                     // one deciding to load marked so first, its state then taken from those come)
                     std::lock_guard group(group_lock_);
-                    const bool wait = late_waiting(want) || !come(m.index, want, f, 0) || !all_come(want, f, 0);
+                    // (nor before one asked for an earlier frame and still to come, as for a late one above: in time at 6032,
+                    // it was loaded, and the other's of 6031, come two frames later, "too far back to go", asked again 60
+                    // frames on: room-return-tests h3o, 2026-12-24. ONEBOARD_EARLIER_OLD=1, tests: as before)
+                    static const bool old = std::getenv("ONEBOARD_EARLIER_OLD") != nullptr;
+                    const bool wait = late_waiting(want) || (!old && earlier_pending(m.index, want)) || !come(m.index, want, f, 0) ||
+                                      !all_come(want, f, 0);
+                    if (late_test_seat() && earlier_pending(m.index, want) && come(m.index, want, f, 0))
+                        say("board %zu: late test: its state for frame %llu in time, one of an earlier frame still to come: %s\n", m.index,
+                            (unsigned long long)want, wait ? "it waits" : "loaded");
                     std::lock_guard guard(lock_);
                     if (!wait) {
                         loading_[m.index] = want;
@@ -1417,6 +1465,13 @@ private:
                 const auto in = m.inputs->get(seat, f);
                 joining = in && in->bank0 != 0xFF;
             }
+        // (this board's records running, its newest of the count it is at or next to it: in an area's start they stop, the
+        // game's mode 7 already, and all the cabinets start them again together, at one count, from zeros. A cabinet handed
+        // back before that never saw the start here: its records stayed as they were and this board went its own way, g23o)
+        uint32_t newest = 0;
+        for (uint32_t s = 0; s < 4; ++s) newest = std::max(newest, m.bus.read32(remote::kBlock + 0x100 + 0x200 * s + 0xDC));
+        const uint32_t count_now = m.bus.read32(remote::kLogicCounter);
+        const uint64_t records_for = held_for(records_from_, newest + 4 >= count_now, frame);
         bool any_keeping = false;
         for (const std::size_t gone : settings_.going) {
             Board& other = *boards_[gone];
@@ -1482,9 +1537,9 @@ private:
                 } else if (!cab.hand_back_asked(gone) && switch_may_start(gone, frame)) { // (run whole here: handed back as spoken, on a settled frame)
                     {
                         std::lock_guard guard(lock_);
-                        open_window(gone);
+                        open_window(gone, frame);
                     }
-                    if (settings_.settled(frame) && [&] { std::lock_guard guard(lock_); return keep_window(gone); }()) {
+                    if (window_settled(gone, frame) && [&] { std::lock_guard guard(lock_); return keep_window(gone); }()) {
                         other.held = false;
                         other.keeping = true; // (its stop is looked for only while it keeps: leaving_hook)
                         cab.speak(gone);
@@ -1553,8 +1608,14 @@ private:
             const uint32_t its_mask = view(m, other).mask;
             const bool calm = !m.whole && !m.whole_for_state && least > 15 * 64 && all_in_game &&
                               its_mask == mask && std::popcount(mask) >= 2 && own_in && !joining;
-            uint64_t& calm_frames = calm_[gone];
-            calm_frames = calm ? calm_frames + 1 : 0;
+            // (by the frame's number, not a count of this rule's calls: rollback runs frames again, and each was counted
+            // again. A far player's machine, which goes back most, was at 300 some 60 frames early and handed back in the
+            // middle of an area's start, net-cases g23o on the simulated board, 2026-12-24)
+            const uint64_t calm_frames = held_for(calm_[gone], calm, frame);
+            if (calm_frames < kCalm && !may_speak) { // (a window begun, not asked for yet, and the calm over: let go, nothing switched)
+                std::lock_guard guard(lock_);
+                if (opened_.erase(gone)) no_guess_.erase(gone);
+            }
             // (tests: ONEBOARD_WHY=1, every 300 frames, what keeps each cabinet run whole here from being handed back)
             static const bool why = std::getenv("ONEBOARD_WHY") != nullptr;
             if (why && frame % 300 == 0)
@@ -1565,17 +1626,21 @@ private:
                     joining ? ", a coin or start coming" : "", least, mask, its_mask);
             if (other.held) other.keeping = calm_frames + 10 >= kCalm; // (still held: its seeds wanted from 10 frames before)
             any_keeping = any_keeping || other.keeping;
+            if (calm_frames >= kCalm && records_for < kRecordsFor) continue; // (an area's start still going on: once its records run)
             if (calm_frames >= kCalm && rolling()) { // (rollback: no guesses from here; asked once every frame up to here is in)
                 if (!switch_may_start(gone, frame)) continue; // (a player far behind: later, switch_may_start)
+                {
+                    std::lock_guard guard(lock_);
+                    open_window(gone, frame);
+                }
+                if (!window_settled(gone, frame)) continue;
                 std::lock_guard guard(lock_);
-                open_window(gone);
-                if (!settings_.settled(frame)) continue;
-                keep_window(gone);
+                if (!keep_window(gone)) continue; // (let go since, its player's machine quiet: begun anew)
             }
             if (calm_frames >= kCalm) {
                 other.held = false; // (asked: its seeds kept from here, until the hand-back)
                 cab.ask_hand_back(gone);
-                calm_frames = 0;
+                calm_[gone] = {};
                 say("board %zu: board %zu handed back to side runs from frame %llu\n", m.index, gone, (unsigned long long)frame);
             }
         }
@@ -1733,7 +1798,7 @@ private:
             return false;
         }
         Board& other = *boards_[m.peer];
-        after_end(other);
+        after_end(m, other);
         // (its network board the staying board's until it is a part of its own again (rollback): its state loaded and
         // that switch as one step to the staying board's walk, which saves and puts back the network boards of those
         // on side runs)
@@ -1837,10 +1902,13 @@ private:
     uint64_t shadow_frame_ = ~0ull, shadow_cycles_ = 0; // (and its time there)
     // (network play: by board, the frame whose end its state was asked for of its machine; and its calm frames in a row;
     // the seats whose player left with a parting (kept whole), or went without one (never asked for))
-    std::map<std::size_t, uint64_t> remote_frames_, calm_;
+    std::map<std::size_t, uint64_t> remote_frames_;
+    std::map<std::size_t, Held> calm_;
+    Held records_from_; // (this board's records running)
     std::map<std::size_t, uint64_t> out_since_; // (rules_each: since when each cabinet is out of this board's team and sync, 0 in it)
     std::map<std::size_t, uint64_t> pressed_at_; // (rules_each: an out cabinet's last coin or start, 0 none (or given up))
     std::set<std::size_t> opened_; // (those of no_guess_ begun for a hand-back not asked for yet: may_guess)
+    std::map<std::size_t, uint64_t> opened_at_; // (by board, the frame its window last began at: window_settled)
     std::map<std::size_t, uint64_t> no_guess_; // (rollback: by board being switched, the frame through which no guesses)
     Turns* turns_ = nullptr; // (set_turns)
     uint64_t held_waits_ = 0;          // (held_waits: the staying board's thread only)
@@ -1866,6 +1934,15 @@ private:
     std::mutex group_lock_; // (shadow_wait: whether each shadow loads at its frame, one board at a time)
     // (going back from as far as the window less this: waited for there, the frames since still kept)
     static constexpr uint64_t kLateRoom = 20;
+    // (tests: ONEBOARD_LATE_TEST_SEAT=S (1-4): ONEBOARD_LATE_TEST for that seat's state only, the others' and their frames'
+    // inputs waited for at their frame: in time, so that a later frame's state is there before an earlier one's)
+    static std::size_t late_test_seat() {
+        static const std::size_t seat = [] {
+            const char* n = std::getenv("ONEBOARD_LATE_TEST_SEAT");
+            return n ? static_cast<std::size_t>(std::strtoull(n, nullptr, 0)) : std::size_t{0};
+        }();
+        return seat;
+    }
     // (whether a shadow's state for `want` has come, at this board's frame `f`; tests: ONEBOARD_LATE_TEST=N, taken
     // as not come before frame want + N)
     bool come(std::size_t seat, uint64_t want, uint64_t f, uint32_t ms) const {
@@ -1886,10 +1963,12 @@ private:
             const char* n = std::getenv("ONEBOARD_LATE_TEST");
             return n ? std::strtoull(n, nullptr, 0) : uint64_t{0};
         }();
-        if (f < want + hold) {
+        const std::size_t held_seat = late_test_seat();
+        if (f < want + hold && (!held_seat || seat + 1 == held_seat)) {
             std::lock_guard guard(lock_);
             if (const auto l = late_.find(seat); l == late_.end() || !l->second.back_asked) return false; // (gone back for it: come)
         }
+        if (held_seat && seat + 1 != held_seat && f == want) ms = std::max(ms, 500u);
         return settings_.has_board(seat, want, ms);
     }
     // (another shadow of that frame found late already, not gone back for yet: this one waits with it, though its own

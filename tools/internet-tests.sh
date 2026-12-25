@@ -176,7 +176,7 @@ run_case() {
         local code; code=$(room_of "$UK" h-$name)
         pc_play pc-$name -- --frames 4200 $rb --net-join "$code" --net-catch-up --press 1:coin@2400 --press 1:start@2500
         seat_taken "$UK" h-$name 2
-        cs_play "$IN" w-$name FRAMES=4000 -- join "$code" --net-spectate
+        cs_play "$IN" w-$name FRAMES=4000 -- join "$code" --net-spectate ${NET_EXTRA:-}
         wait $PC_PID; cs_done "$UK" h-$name; cs_done "$IN" w-$name
         judge "UK (host)" "$(cs_text "$UK" h-$name)" 300; judge "this PC" "$(cat "$out/pc-$name.txt")" 300
         judge "India (watching)" "$(cs_text "$IN" w-$name)" ;;
@@ -186,17 +186,17 @@ run_case() {
         pc_play pc-$name -- --frames 4800 $rb --net-join "$code" --net-catch-up --press 1:coin@2400 --press 1:start@2500
         seat_taken "$UK" h-$name 2
         # (their frames to the host's end, less their lag: all four still watching when the fifth asks)
-        cs_play "$IN" w1-$name FRAMES=5200 -- join "$code" --net-spectate; sleep 8
-        cs_play "$IN" w2-$name FRAMES=5200 -- join "$code" --net-spectate; sleep 8
-        cs_play "$UK" w3-$name FRAMES=5200 -- join "$code" --net-spectate; sleep 8
-        cs_play "$UK" w4-$name FRAMES=5200 -- join "$code" --net-spectate; sleep 12
-        cs_play "$IN" w5-$name FRAMES=5200 -- join "$code" --net-spectate
+        cs_play "$IN" w1-$name FRAMES=5200 -- join "$code" --net-spectate ${NET_EXTRA:-}; sleep 8
+        cs_play "$IN" w2-$name FRAMES=5200 -- join "$code" --net-spectate ${NET_EXTRA:-}; sleep 8
+        cs_play "$UK" w3-$name FRAMES=5200 -- join "$code" --net-spectate ${NET_EXTRA:-}; sleep 8
+        cs_play "$UK" w4-$name FRAMES=5200 -- join "$code" --net-spectate ${NET_EXTRA:-}; sleep 12
+        cs_play "$IN" w5-$name FRAMES=5200 -- join "$code" --net-spectate ${NET_EXTRA:-}
         wait $PC_PID; cs_done "$UK" h-$name
         judge "UK (host)" "$(cs_text "$UK" h-$name)" 300; judge "this PC" "$(cat "$out/pc-$name.txt")" 300
         for w in w1 w2; do cs_done "$IN" $w-$name; judge "India, watching ($w)" "$(cs_text "$IN" $w-$name)"; done
         for w in w3 w4; do cs_done "$UK" $w-$name; judge "UK, watching ($w)" "$(cs_text "$UK" $w-$name)"; done
         cs_done "$IN" w5-$name
-        if cs "$IN" "grep -qiE 'refused|full|too many|can.t (join|watch)' ~/w5-$name.log ~/w5-$name.err"; then
+        if cs "$IN" "! grep -qi 'another version' ~/w5-$name.log ~/w5-$name.err && grep -qiE 'refused|full|too many|can.t (join|watch)' ~/w5-$name.log ~/w5-$name.err"; then
             say "  a fifth spectator: turned away, ok ($(cs "$IN" "grep -iE 'refused|full|too many|can.t' ~/w5-$name.log ~/w5-$name.err | head -1" | tr -d '\r'))"
         else
             say "  a fifth spectator: FAILED (let in, or no word why)"; failed=$((failed + 1))

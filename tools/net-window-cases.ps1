@@ -14,7 +14,7 @@
 #   w6c  the window closed with its X (WM_CLOSE): the host sees it leave (a goodbye), plays on
 #   w6k  the window ended as a crash: the host drops it after the drop's wait, plays on
 # The windows open on the screen and run at the arcade's speed: leave them alone. Outputs in build/net-window-cases.
-param([string[]]$Only, [int]$Frames = 6000, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
+param([string[]]$Only, [int]$Frames = 6000, [ValidateSet('real', 'sim')][string]$Netboard = 'sim')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root

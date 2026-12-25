@@ -27,7 +27,7 @@
 #   h6      the player killed: the host plays on, never held, still listed
 # v: the window hosts. -LocalLobby: the lobby of lobby/ run on this PC (needs its node_modules), not the live one.
 # r: gamerun; w: the window (opens on the screen: leave it alone). Outputs in build/room-return.
-param([string[]]$Only, [string[]]$Modes = @('e'), [int]$Frames = 5400, [switch]$LocalLobby, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
+param([string[]]$Only, [string[]]$Modes = @('e'), [int]$Frames = 5400, [switch]$LocalLobby, [ValidateSet('real', 'sim')][string]$Netboard = 'sim')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root

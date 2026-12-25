@@ -10,7 +10,7 @@
 # player hosts the room from then on, and the spectator goes on through it. leave: the same, the host leaving
 # with a goodbye (--net-leave-at 2500). Outputs go to build/spectate. Run from PowerShell with the
 # toolchain's PATH (CLAUDE.md).
-param([string[]]$Only, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
+param([string[]]$Only, [ValidateSet('real', 'sim')][string]$Netboard = 'sim')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root

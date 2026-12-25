@@ -15,7 +15,7 @@
 # don't touch them. Run from PowerShell with the toolchain's PATH.
 #
 #   tools/spectate-window-test.ps1 [-Mode switch|oneboard] [-Frames N]
-param([ValidateSet('switch', 'oneboard')][string]$Mode = 'switch', [int]$Frames = 0, [ValidateSet('real', 'sim')][string]$Netboard = 'real') # (sim: docs/sim-board.md)
+param([ValidateSet('switch', 'oneboard')][string]$Mode = 'switch', [int]$Frames = 0, [ValidateSet('real', 'sim')][string]$Netboard = 'sim') # (sim: docs/sim-board.md)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root

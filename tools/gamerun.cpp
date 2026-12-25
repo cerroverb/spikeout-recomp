@@ -59,8 +59,9 @@
 // 2048x2048 picture, each texel read as T1RGB5 (the other formats show as
 // noise; derived from the ROMs).
 //
-// The network board is its own 68000 running the firmware the game uploads
-// (m3::CommBoard); --netboard sim uses the simulation instead, compare the real one with the simulation compared
+// The network board: --netboard real, its own 68000 running the firmware the game uploads (m3::CommBoard; the default
+// but in network play); sim, the simulation (m3::SimNetBoard; the default in network play, as the window's, and for a
+// state or a recording made on it); compare, the real one with the simulation compared
 // beside it at every read (tools/net_compare.hpp, docs/sim-board.md). --net-trace N
 // prints its first N accesses to the board's registers, --net-disasm writes
 // a disassembly of its RAM (the firmware; derived from the ROMs).
@@ -1877,11 +1878,19 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
             const uint64_t frame = w.timing.frames();
             if (frame < w.watch_from || frame >= w.watch_to) return;
             const auto& r = w.c.cpu.gpr;
-            std::printf("%sframe %llu: write%u %08x = %08x at block %08x, LR %08x; r3-r12 %08x %08x %08x %08x %08x %08x %08x %08x "
-                        "%08x %08x, r14 %08x, r24-r31 %08x %08x %08x %08x %08x %08x %08x %08x\n",
+            std::string stack; // (the stack's words that may be return points: the game keeps no frame chain)
+            for (uint32_t k = 0; k < 64 && ((r[1] + 4 * k) & 0x1FFFFFFF) < 0x7FFFFC; ++k)
+                if (const uint32_t v = w.bus.read32(r[1] + 4 * k); v >= 0x1000 && v < 0x80000 && !(v & 3)) {
+                    char b[12];
+                    std::snprintf(b, sizeof b, " %x", v);
+                    stack += b;
+                }
+            std::printf("%sframe %llu +%llu: write%u %08x = %08x at block %08x, LR %08x; r3-r12 %08x %08x %08x %08x %08x %08x %08x %08x "
+                        "%08x %08x, r14 %08x, r24-r31 %08x %08x %08x %08x %08x %08x %08x %08x; stack%s\n",
                         w.index ? ("board " + std::to_string(w.index) + " ").c_str() : "",
-                        static_cast<unsigned long long>(frame), 8 * size, addr, value, w.c.cpu.pc, w.c.cpu.lr, r[3], r[4], r[5],
-                        r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[14], r[24], r[25], r[26], r[27], r[28], r[29], r[30], r[31]);
+                        static_cast<unsigned long long>(frame),
+                        static_cast<unsigned long long>(w.c.cycles() - w.timing.frame_start(frame)), 8 * size, addr, value, w.c.cpu.pc, w.c.cpu.lr, r[3], r[4], r[5],
+                        r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[14], r[24], r[25], r[26], r[27], r[28], r[29], r[30], r[31], stack.c_str());
         }, &m);
     }
     m.real3d.set_probe(o.probe_x, o.probe_y);
@@ -3301,6 +3310,12 @@ void set_up(Machine& m, const Options& o, const m3::GameSpec& game, m3::LinkRing
                 std::snprintf(b, sizeof b, " %04x", static_cast<unsigned>(h & 0xFFFF));
                 line += b;
             }
+            if (unsigned lo = 0, hi = 0; std::sscanf(std::getenv("OWN_2D_LOG"), "%x-%x", &lo, &hi) == 2) // (LO-HI: those bytes too)
+                for (uint32_t i = lo; i < hi; ++i) {
+                    char b[4];
+                    std::snprintf(b, sizeof b, i % 4 ? "%02x" : " %02x", ram[i]);
+                    line += b;
+                }
             std::printf("%s\n", line.c_str()); // (one call: the boards' threads print at once)
         }
         // (network play's one board only with --frame-hashes: implied there, each frame hashed RAM and every 100th the whole
@@ -4708,6 +4723,7 @@ int main(int argc_given, char** argv_given) {
     uint64_t net_history_upto = 0;
     tools::net_arrivals::Arrivals arrivals; // (--net-arrivals)
     std::string net_replay_state;          // (its .state)
+    bool netboard_given = false;           // (--netboard)
     std::map<tools::LinkedInputLog::Where, tools::LinkedInputLog::Change> linked_inputs; // (--inputs, linked boards')
     bool blocks_given = false;
     for (int i = 1; i < argc; ++i) {
@@ -4905,6 +4921,7 @@ int main(int argc_given, char** argv_given) {
             const std::string which = argv[++i];
             o.netboard_compare = which == "compare"; // (the real one, with the simulated one beside it: tools/net_compare.hpp)
             o.real_netboard = which == "real" || o.netboard_compare;
+            netboard_given = true;
         }
         else if (arg == "--net-trace" && i + 1 < argc) o.net_trace = std::strtoull(argv[++i], nullptr, 0);
         else if (arg == "--music-hash" && i + 1 < argc) o.music_hash = std::strtoull(argv[++i], nullptr, 0);
@@ -5205,6 +5222,22 @@ int main(int argc_given, char** argv_given) {
         }
         else if (!o.dir) o.dir = argv[i];
         else o.dir = nullptr, i = argc;
+    }
+    // (no --netboard: as the window's, the simulated board in network play and the real one for a game alone; a state or
+    // a recorded network game run again: the board it was saved with)
+    if (!netboard_given) {
+        if (!o.net_host.empty() || !o.net_join.empty()) {
+            o.real_netboard = false;
+        } else if (const std::string from = o.load_state ? o.load_state : o.net_replay ? net_replay_state : ""; !from.empty()) {
+            try {
+                if (tools::saved_with_sim(tools::read_state_file(read_state_bytes(from.c_str())).state)) {
+                    o.real_netboard = false;
+                    std::printf("%s: saved with the simulated network board: run on it (--netboard real: the real one)\n", from.c_str());
+                }
+            } catch (const std::exception&) {
+                // (said where it is loaded)
+            }
+        }
     }
     g_input_delay = o.input_delay;
     g_master_lead = o.real_netboard ? tools::one_board::master_lead(link_options(o)) : 0;

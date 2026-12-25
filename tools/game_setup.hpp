@@ -303,6 +303,8 @@ public:
         ring_ = ring;
         if (ring_) ring_->begin();
     }
+    // Whether one board runs at a time (not all at once).
+    bool taking_turns() const { return !parallel_; }
     // Whether board i is the only one still running.
     bool alone(std::size_t i) {
         std::lock_guard lock(mutex_);

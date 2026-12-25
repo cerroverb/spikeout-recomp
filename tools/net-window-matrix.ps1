@@ -12,7 +12,7 @@
 # The windows open and run at the arcade's speed; don't touch them. Run from PowerShell with the toolchain's PATH.
 # Outputs in build/netmatrix.
 param([Parameter(Mandatory)][ValidateSet('every', 'one', 'auto')][string[]]$Modes, [int]$Frames = 7000, [string]$Latency = '40,110@45',
-      [ValidateSet('real', 'sim')][string]$Netboard = 'real', [string]$Roms = 'build/roms/spikeofe') # (-Netboard sim: the simulated network board: docs/sim-board.md)
+      [ValidateSet('real', 'sim')][string]$Netboard = 'sim', [string]$Roms = 'build/roms/spikeofe') # (-Netboard sim: the simulated network board: docs/sim-board.md)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root

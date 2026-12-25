@@ -10,13 +10,13 @@
 #   - saved no false "node" problem (the made-packet check) and no "no state of it came" wait.
 #
 #   tools/net-cases.ps1 [-Only g13o,g17,...] [-Exe buildgamerun.exe] [-Modes e,o] [-Frames 9000] [-MinFps 55] [-MaxPauseMs 500] [-BusyCpu 90] [-StutterLog]
-#       [-Netboard sim]   (Supermodel's simulated network board, outputs CASE-sim-*: docs/sim-board.md)
+#       [-Netboard real]   (else the simulated network board, the game's own: outputs CASE-sim-*: docs/sim-board.md)
 #
 # Each case runs in every board (e) and one board (o) unless its name ends in e or o already. Out-of-play moments are
 # made by setting every player's TIME (game_timer1-4, 0x1062B0: frames, big-endian words) to 30 frames on every
 # machine at the same frame (so every machine's game stays the same): every player on the continue screen ~30
 # frames later. Outputs: build/net-cases/CASE-MACHINE.txt.
-param([string[]]$Only, [string]$Exe = 'build\gamerun.exe', [string[]]$Modes = @('e', 'o'), [int]$Frames = 9000, [double]$MinFps = 55.0, [int]$BusyCpu = 90, [int]$MaxPauseMs = 500, [int]$Players = 0, [switch]$List, [switch]$StutterLog, [ValidateSet('real', 'sim')][string]$Netboard = 'real')
+param([string[]]$Only, [string]$Exe = 'build\gamerun.exe', [string[]]$Modes = @('e', 'o'), [int]$Frames = 9000, [double]$MinFps = 55.0, [int]$BusyCpu = 90, [int]$MaxPauseMs = 500, [int]$Players = 0, [switch]$List, [switch]$StutterLog, [ValidateSet('real', 'sim')][string]$Netboard = 'sim')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
