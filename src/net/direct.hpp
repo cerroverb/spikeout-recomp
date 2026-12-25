@@ -30,7 +30,7 @@
 
 namespace net {
 
-constexpr uint8_t kDirectProtocol = 3; // (3: the host removes a player before the start, kRemoved; 2: team voice, its own datagrams (kVoice, net/voice_link.hpp))
+constexpr uint8_t kDirectProtocol = 4; // (4: names with Japanese and Chinese letters; 3: the host removes a player before the start, kRemoved; 2: team voice, its own datagrams (kVoice, net/voice_link.hpp))
 constexpr std::size_t kDirectSeats = 4;
 constexpr uint16_t kDirectDiscoveryPort = 47327; // (a host's beacon, once a second, on every network it is on)
 

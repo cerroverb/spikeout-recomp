@@ -77,9 +77,36 @@ the lobby client, nor in a test run without SPIKEOUT_TEST_LOBBY: the menu is the
 - **Two tabs**: the friends (requests, online, offline), and the player's own page. The pages behind them stack; Back closes one.
 - **What is shown is made again** when the client's news changes it; a row that moved slides there (rows are known by whose they
   are). Between the tabs nothing moves but the line under them.
+- **Switches** slide (`src/ui/switch_motion.hpp`, the menu's too).
+- **Unsaved changes** (a name, picture or nickname) are asked about before their page, the panel or the menu is closed by the
+  player: Save, Don't save, or Back to go on editing. B on a controller's letter page keeps what was typed, in the form.
+- **A field** is typed into while it has the highlight: a click gives it, the mouse moving to another row takes it.
 - **Typing**: names from the keyboard, codes from the letters shown or the keyboard; a controller picks letters; on a touch
   screen the system's keyboard types both.
 - **Icons**: `assets/ui/icons.png`, drawn by `tools/make-friends-icons.mjs`, our own.
+
+### Names in Japanese and Chinese
+
+One rule for every name (`src/net/names.hpp`, the lobby's `src/names.js`; keep them in step): capitals, numbers, space, `- _ .`,
+kana and Chinese characters, 12 places, a Japanese or Chinese letter taking two. It is used for the account's name, nicknames, and
+the Player name of Network play. While logged in, the account's name is the Player name (settings.ini `account_name`, kept for a
+start without a connection; the menu's row then opens the account's page); logged out, the device's own again.
+
+- **Font:** Noto Sans CJK Medium (SIL OFL), all regions in one file, 18 MB in the program. Its letters are drawn at 82% and a little higher, to match the capitals beside them, with a little space
+  between them and English letters or numbers (CMakeLists.txt corrects two of RmlUi's font files; drawn only, not in the name). Not in the repository: CMake downloads it
+  into the build folder and checks its bytes (`SPIKEOUT_CJK_FONT`: a copy already here). It is RmlUi's fallback face, so only
+  letters Barlow Condensed hasn't come from it. The shapes are those of this computer's region (`ui::region`).
+- **Large files** are put in the program by the assembler (`cmake/embed_big.cpp.in`), not as numbers in a source.
+- **Keyboard and touch:** the system's own input methods. What one is making is shown in our box (SDL's "composition" hint);
+  its list of choices is the system's.
+- **Controller:** letter pages in the panel: ABC, あ, ア, 中, 123 (LB / RB). 中 has four ways, X changes them, the last one is kept
+  (`chinese_way`; at first Taiwan 注音, Hong Kong 速成, others 拼音). Beside Delete there, 繁體 / 简体: which
+  letters are shown, those both have always (`chinese_simplified`; at first by the region). On あ, kanji for the kana just typed show by themselves.
+- **The table** (`assets/names/han.txt`, 18,757 characters, `tools/han-table.mjs`) is made from Unicode's Unihan (Unicode License
+  V3). 注音 comes from the pinyin and 速成 from the 倉頡 code. The order: how often it is used, the hundred commonest surnames first
+  among them; for kana, Japan's own lists first. Readings only names use (陽 as はる) are often not in it.
+- The Player name page without an account keeps its keys for A-Z; a keyboard may type the other letters there too.
+- Names on their way between players changed, so the protocols were raised (24, arcade link 4).
 
 ### The pictures
 

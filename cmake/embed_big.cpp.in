@@ -1,0 +1,21 @@
+// Made by CMake (cmake/embed_big.cpp.in) from @file@: do not edit. The assembler takes the file as it is: a large one written
+// out as numbers (embed_file.cmake) takes the compiler minutes.
+#include "ui/assets.hpp"
+
+#if defined(_WIN32)
+#define SECTION ".section .rdata,\"dr\"\n"
+#define SYMBOL(name) #name
+#elif defined(__APPLE__)
+#define SECTION ".section __TEXT,__const\n"
+#define SYMBOL(name) "_" #name
+#else
+#define SECTION ".section .rodata\n"
+#define SYMBOL(name) #name
+#endif
+
+__asm__(SECTION ".globl " SYMBOL(spk_@name@) "\n.balign 16\n" SYMBOL(spk_@name@) ":\n.incbin \"@file@\"\n.byte 0\n.text\n");
+extern "C" const unsigned char spk_@name@[];
+
+namespace ui::assets {
+const Asset @name@ = {spk_@name@, @size@};
+}

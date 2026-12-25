@@ -517,9 +517,46 @@ if(SPIKEOUT_GPU)
     endif()
     file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/rmlui_corners.cpp CONTENT "${rmlui_corners_fixed}" @ONLY)
     get_target_property(rmlui_core_sources rmlui_core SOURCES)
-    list(FILTER rmlui_core_sources EXCLUDE REGEX "GeometryBackgroundBorder\\.cpp$")
+    list(FILTER rmlui_core_sources EXCLUDE REGEX "(GeometryBackgroundBorder|FreeTypeInterface|FontFaceHandleDefault)\\.cpp$")
     set_target_properties(rmlui_core PROPERTIES SOURCES "${rmlui_core_sources}")
-    target_sources(rmlui_core PRIVATE ${CMAKE_BINARY_DIR}/rmlui_corners.cpp)
+    # And Japanese and Chinese letters fill their square, which reaches below the line the capitals stand on: beside the menu's
+    # own capitals (0.7 of the size) they looked a third larger, and low. Noto Sans CJK's are drawn at 82%, and lifted so
+    # that their middle is the capitals' middle.
+    file(READ ${rmlui_core_dir}/FontEngineDefault/FreeTypeInterface.cpp rmlui_letters)
+    set(rmlui_letters_fixed "${rmlui_letters}")
+    foreach(change
+            "static bool BuildGlyph(FT_Face ft_face, Character character|static bool WideLetters(FT_Face f) { return f->family_name && String(f->family_name).rfind(\"Noto Sans CJK\", 0) == 0; }\nstatic bool BuildGlyph(FT_Face ft_face, Character character"
+            "FT_Set_Char_Size(ft_face, 0, font_size << 6, 0, 0)|FT_Set_Char_Size(ft_face, 0, WideLetters(ft_face) ? (font_size * 64 * 82 + 50) / 100 : font_size << 6, 0, 0)"
+            "glyph.bearing.y = ft_glyph->bitmap_top|glyph.bearing.y = ft_glyph->bitmap_top + (WideLetters(ft_face) ? (ft_face->size->metrics.y_ppem * 45 + 500) / 1000 : 0)")
+        string(FIND "${change}" "|" bar)
+        string(SUBSTRING "${change}" 0 ${bar} was)
+        math(EXPR bar "${bar} + 1")
+        string(SUBSTRING "${change}" ${bar} -1 now)
+        string(FIND "${rmlui_letters_fixed}" "${was}" at)
+        if(at EQUAL -1)
+            message(FATAL_ERROR "RmlUi's letter code has changed: look at this correction again")
+        endif()
+        string(REPLACE "${was}" "${now}" rmlui_letters_fixed "${rmlui_letters_fixed}")
+    endforeach()
+    # A little space (0.12 of the size) between one of those letters and an English letter or a number, everywhere in the menu.
+    file(READ ${rmlui_core_dir}/FontEngineDefault/FontFaceHandleDefault.cpp rmlui_gaps)
+    string(REPLACE "	// Check if we have no kerning, or if we have a control character.
+" "	const auto wide = [](Character c) { return char32_t(c) >= 0x2E80 && char32_t(c) < 0xA000; };
+	const auto latin = [](Character c) {
+		const char32_t u = char32_t(c);
+		return (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z');
+	};
+	if ((wide(lhs) && latin(rhs)) || (latin(lhs) && wide(rhs)))
+		return (metrics.size * 12 + 50) / 100;
+
+" rmlui_gaps_fixed "${rmlui_gaps}")
+    if(rmlui_gaps_fixed STREQUAL rmlui_gaps)
+        message(FATAL_ERROR "RmlUi's letter spacing code has changed: look at this correction again")
+    endif()
+    file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/rmlui_gaps.cpp CONTENT "${rmlui_gaps_fixed}" @ONLY)
+    file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/rmlui_letters.cpp CONTENT "${rmlui_letters_fixed}" @ONLY)
+    target_sources(rmlui_core PRIVATE ${CMAKE_BINARY_DIR}/rmlui_corners.cpp ${CMAKE_BINARY_DIR}/rmlui_letters.cpp ${CMAKE_BINARY_DIR}/rmlui_gaps.cpp)
+    target_include_directories(rmlui_core PRIVATE ${rmlui_core_dir}/FontEngineDefault)
     target_include_directories(rmlui_core PRIVATE ${rmlui_core_dir})
 
     set(ui_out ${CMAKE_BINARY_DIR}/ui)
@@ -559,7 +596,42 @@ if(SPIKEOUT_GPU)
     else()
         target_compile_options(qrcodegen PRIVATE -w)
     endif()
-    add_library(m3ui src/ui/menu.cpp src/ui/friends_panel.cpp src/ui/faces.cpp ${ui_sources})
+    # Japanese and Chinese letters (names): Noto Sans CJK, every region's shapes in one file (SIL OFL, assets/fonts/NotoSansCJK-OFL.txt),
+    # 18 MB, so downloaded into the build folder and not kept in the repository, its bytes checked; SPIKEOUT_CJK_FONT: a copy
+    # already here. And the table a controller types them by (assets/names).
+    set(SPIKEOUT_CJK_FONT "" CACHE FILEPATH "NotoSansCJK-Medium.ttc (empty: downloaded)")
+    set(cjk_font_sha256 197d5e1e019faca33a4d55931c7d68b8056f3b97cb862049f5cb8de9efdfb8ce)
+    set(cjk_font "${SPIKEOUT_CJK_FONT}")
+    if(NOT cjk_font)
+        set(cjk_font ${CMAKE_BINARY_DIR}/fonts/NotoSansCJK-Medium.ttc)
+        set(cjk_font_got "")
+        if(EXISTS ${cjk_font})
+            file(SHA256 ${cjk_font} cjk_font_got)
+        endif()
+        if(NOT cjk_font_got STREQUAL cjk_font_sha256)
+            message(STATUS "Downloading Noto Sans CJK (18 MB)")
+            file(DOWNLOAD https://raw.githubusercontent.com/notofonts/noto-cjk/165c01b46ea533872e002e0785ff17e44f6d97d8/Sans/OTC/NotoSansCJK-Medium.ttc
+                 ${cjk_font} EXPECTED_HASH SHA256=${cjk_font_sha256} TLS_VERIFY OFF) # (its bytes are checked; some CMakes have no certificates)
+        endif()
+    endif()
+    file(SHA256 "${cjk_font}" cjk_font_got)
+    if(NOT cjk_font_got STREQUAL cjk_font_sha256)
+        message(FATAL_ERROR "${cjk_font} isn't the Noto Sans CJK Medium this version is made with")
+    endif()
+    if(MSVC)
+        message(FATAL_ERROR "The menu's large files need GCC's or Clang's assembler (cmake/embed_big.cpp.in)")
+    endif()
+    foreach(entry "font_cjk|${cjk_font}" "han_txt|${CMAKE_SOURCE_DIR}/assets/names/han.txt")
+        string(REPLACE "|" ";" parts "${entry}")
+        list(GET parts 0 name)
+        list(GET parts 1 file)
+        file(SIZE "${file}" size)
+        configure_file(cmake/embed_big.cpp.in ${ui_out}/${name}.cpp @ONLY)
+        set_source_files_properties(${ui_out}/${name}.cpp PROPERTIES OBJECT_DEPENDS "${file}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}") # (its size)
+        list(APPEND ui_sources ${ui_out}/${name}.cpp)
+    endforeach()
+    add_library(m3ui src/ui/menu.cpp src/ui/friends_panel.cpp src/ui/faces.cpp src/ui/name_letters.cpp ${ui_sources})
     target_include_directories(m3ui PUBLIC src)
     target_link_libraries(m3ui PUBLIC SDL3::SDL3 m3net PRIVATE m3runtime rmlui_sdl_gpu RmlUi::RmlUi qrcodegen spikeout_warnings)
 
@@ -744,6 +816,7 @@ if(SPIKEOUT_BUILD_TESTS)
         tests/test_devices.cpp
         tests/test_net.cpp
         tests/test_friends.cpp
+        tests/test_names.cpp
         tests/test_voice_link.cpp
         tests/test_voice_engine.cpp
         tests/test_snapshots.cpp
@@ -755,8 +828,8 @@ if(SPIKEOUT_BUILD_TESTS)
         tests/test_reports.cpp)
     target_link_libraries(spikeout_tests PRIVATE analysis m3runtime m3net m3install m3voice spikeout_warnings)
     if(SPIKEOUT_GPU)
-        target_sources(spikeout_tests PRIVATE tests/test_gpu.cpp)
-        target_link_libraries(spikeout_tests PRIVATE m3gpu)
+        target_sources(spikeout_tests PRIVATE tests/test_gpu.cpp tests/test_name_letters.cpp)
+        target_link_libraries(spikeout_tests PRIVATE m3gpu m3ui)
     endif()
     add_test(NAME spikeout_tests COMMAND spikeout_tests)
 

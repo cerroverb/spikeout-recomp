@@ -10,7 +10,7 @@ export function clean(name) {
 	let out = "", width = 0;
 	if (typeof name !== "string") return "";
 	for (const c of name.normalize("NFKC").toUpperCase().replace(/\s+/g, " ").trim().slice(0, 64)) {
-		if (!/^[A-Z0-9 \-_.\u3005\u3007\u3041-\u3096\u30a1-\u30fa\u30fc\u3400-\u4dbf\u4e00-\u9fff]$/.test(c)) continue;
+		if (!/^[A-Z0-9 \-_.\u3005\u3007\u3041-\u3096\u30a1-\u30fa\u30fc\u3400-\u4db5\u4e00-\u9fef]$/.test(c)) continue;
 		if (width + wide(c) > NAME_WIDTH) break;
 		out += c, width += wide(c);
 	}

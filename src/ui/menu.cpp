@@ -4,7 +4,10 @@
 // renderer, with its page, style and fonts embedded.
 #include "ui/menu.hpp"
 
+#include "net/names.hpp"
 #include "ui/assets.hpp"
+#include "ui/name_letters.hpp"
+#include "ui/switch_motion.hpp"
 
 #include "RmlUi_Renderer_SDL_GPU.h"
 #include "qrcodegen.hpp"
@@ -176,6 +179,7 @@ struct Menu::Impl {
     Rml::ElementDocument* doc = nullptr;
     Rml::ElementDocument* fps = nullptr; // the frame rate (Menu::set_fps)
     MenuListener listener;
+    SwitchMotion switches;
     AssetFiles files;
     std::set<std::string> flags = flag_codes();
     float ratio = 1; // (the dp scale, the window's height / 720: set as it's drawn)
@@ -212,6 +216,7 @@ void Menu::shutdown() {
 
 bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
     impl_->window = window;
+    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition"); // (what an input method is making is shown in our own box)
     impl_->gfx = std::make_unique<RenderInterface_SDL_GPU>(device, window);
     Rml::SetRenderInterface(impl_->gfx.get());
     Rml::SetFileInterface(&impl_->files);
@@ -226,6 +231,13 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         !Rml::LoadFontFace(bytes(assets::font_bold_italic), "Barlow Condensed", Rml::Style::FontStyle::Italic,
                            Rml::Style::FontWeight::Bold)) {
         error_ = "the menu's fonts didn't load";
+        return false;
+    }
+    // (Japanese and Chinese letters, which the menu's own font hasn't: each region draws some of them its own way, and a name
+    // doesn't say which it is, so this computer's: the file's faces are Japan's, Korea's, China's, Taiwan's, Hong Kong's)
+    if (!Rml::LoadFontFace(bytes(assets::font_cjk), "Noto Sans CJK", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(500), true,
+                           static_cast<int>(region()))) {
+        error_ = "the menu's Japanese and Chinese font didn't load";
         return false;
     }
     int w = 0, h = 0;
@@ -595,6 +607,7 @@ void Menu::set_friends(net::FriendsClient& client, FriendsHost host) {
     friends_ = std::make_unique<FriendsPanel>(client, std::move(host));
     if (!friends_->init(impl_->ctx, impl_->window, impl_->flags)) return friends_.reset();
     friends_->focus_changed = [this] { friends_focus(); };
+    friends_->close_menu = [this] { close(); };
 }
 
 void Menu::friends_focus() {
@@ -606,9 +619,12 @@ void Menu::friends_focus() {
     show_corner();
 }
 
+// The top page takes a name from a keyboard, through the system's text input.
+bool Menu::typed_name() const { return !stack_.empty() && stack_.back().code && stack_.back().code->name && !SDL_HasScreenKeyboardSupport(); }
+
 void Menu::text_input() {
     const bool panel = open_ && friends_ && friends_->focused();
-    const bool want = open_ && (panel ? friends_->wants_text() : !stack_.empty() && stack_.back().text), code = panel && want && friends_->wants_code();
+    const bool want = open_ && (panel ? friends_->wants_text() : !stack_.empty() && (stack_.back().text || typed_name())), code = panel && want && friends_->wants_code();
     if (want == text_input_on_ && (!want || code == text_input_code_)) return;
     if (text_input_on_) SDL_StopTextInput(impl_->window);
     if (want && code) { // (a code: capitals, nothing corrected)
@@ -619,6 +635,15 @@ void Menu::text_input() {
         SDL_DestroyProperties(p);
     } else if (want) SDL_StartTextInput(impl_->window);
     text_input_on_ = want, text_input_code_ = code;
+    if (!want) composing_.clear();
+    else if (!panel) { // (an input method's list: under the box; the panel says where its own is)
+        const float d = std::max(0.1f, SDL_GetWindowPixelDensity(impl_->window));
+        if (Rml::Element* rows = impl_->doc->GetElementById("rows")) {
+            const Rml::Vector2f at = rows->GetAbsoluteOffset(Rml::BoxArea::Border);
+            const SDL_Rect r{static_cast<int>(at.x / d), static_cast<int>(at.y / d), static_cast<int>(rows->GetOffsetWidth() / d), static_cast<int>(64 * impl_->ctx->GetDensityIndependentPixelRatio() / d)};
+            SDL_SetTextInputArea(impl_->window, &r, 0);
+        }
+    }
 }
 
 void Menu::set_footer(const std::string& text) {
@@ -660,6 +685,11 @@ void Menu::close() {
     SDL_HideCursor();
 }
 
+// The player closes it: something unsaved in the friends panel asked about first.
+void Menu::leave() {
+    if (!friends_ || !friends_->ask_before_menu()) close();
+}
+
 void Menu::push(MenuPage page) {
     selected_stack_.push_back(selected_);
     stack_.push_back(std::move(page));
@@ -670,7 +700,7 @@ void Menu::push(MenuPage page) {
 void Menu::pop() {
     capture_ = nullptr;
     if (stack_.size() <= 1) {
-        close();
+        leave();
         return;
     }
     stack_.pop_back();
@@ -816,7 +846,7 @@ void Menu::build() {
         if (it.toggle && it.value) { // (a switch: its knob at the right and green when on)
             const bool on = it.value() == "On";
             rml += std::string("<span class=\"switch") + (on ? " on\">" : "\">") +
-                   "<span class=\"shade\"></span><span class=\"knob\">" + std::string(kGloss) + "</span></span>"; // (a groove: its flat fill, the shadow of its top edge, the knob glossy as the bars)
+                   "<span class=\"unlit\"></span><span class=\"lit\"></span><span class=\"shade\"></span><span class=\"knob\">" + std::string(kGloss) + "</span></span>"; // (a groove: its flat fill, the shadow of its top edge, the knob glossy as the bars)
         } else if (it.value) {
             rml += slider || it.meter ? "<span class=\"value svalue\">" : it.progress >= 0 ? "<span class=\"value pvalue" + shorter + "\">" : "<span class=\"value\">"; // (beside a bar: a fixed width)
             if (it.change) rml += "<span class=\"arrow back\">&lt;&nbsp;&nbsp;</span>";
@@ -843,6 +873,13 @@ void Menu::build() {
     if (p.side) show_side();
     else impl_->doc->GetElementById("qrbox")->SetInnerRML(qr);
     impl_->doc->GetElementById("rows")->SetInnerRML(rml);
+    impl_->switches.page(std::to_string(stack_.size()) + crumb);
+    if (std::any_of(p.items.begin(), p.items.end(), [](const MenuItem& it) { return it.toggle && it.value; })) {
+        impl_->doc->UpdateDocument();
+        for (std::size_t i = 0; i < p.items.size(); ++i)
+            if (const MenuItem& it = p.items[i]; it.toggle && it.value)
+                impl_->switches.shown(impl_->doc->GetElementById("r" + std::to_string(i)), it.label, it.value() == "On");
+    }
     scroll_to_selected();
     show_help();
 }
@@ -858,11 +895,17 @@ constexpr int kCodeColumns = 8;
 void Menu::build_code() {
     const CodeInput& c = *stack_.back().code;
     const int letters = static_cast<int>(c.alphabet.size());
-    std::string rml = "<div id=\"codebox\">";
-    for (std::size_t i = 0; i < c.length; ++i)
-        rml += std::string("<span class=\"slot") + (i == c.text.size() ? " cur" : "") + "\">" +
-               (i < c.text.size() ? escape(std::string(1, c.text[i])) : std::string("&nbsp;")) + "</span>";
-    rml += "</div>";
+    std::string rml;
+    if (c.name) { // (written as it will be seen, how much of it is used at the right: the friends panel's field)
+        rml = "<div id=\"namebox\"><span>" + escape(c.text) + "</span>";
+        if (!composing_.empty()) rml += "<span class=\"making\">" + escape(composing_) + "</span>";
+        rml += "<span class=\"tcursor\">|</span><div class=\"used\">" + net::names::used_text(c.text) + "</div></div>";
+    } else {
+        rml = "<div id=\"codebox\">";
+        for (std::size_t i = 0; i < c.length; ++i)
+            rml += std::string("<span class=\"slot") + (i == c.text.size() ? " cur" : "") + "\">" + (i < c.text.size() ? escape(c.text.substr(i, 1)) : "&nbsp;") + "</span>";
+        rml += "</div>";
+    }
     auto key = [&](int k, const std::string& text, const char* more) {
         rml += std::string("<span class=\"ckey") + more + (k == c.key && highlighted() ? " sel" : "") + "\" id=\"k" + std::to_string(k) + "\">" +
                escape(text) + "</span>";
@@ -912,6 +955,11 @@ void Menu::code_move(int dx, int dy) {
 
 void Menu::code_type(const std::string& typed) {
     CodeInput& c = *stack_.back().code;
+    if (c.name) {
+        c.text = net::names::clean(c.text + typed, false);
+        if (net::names::width(c.text) >= c.length) c.key = static_cast<int>(c.alphabet.size()) + 1;
+        return build_code();
+    }
     for (char ch : typed) {
         const char up = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         if (c.text.size() < c.length && c.alphabet.find(up) != std::string::npos) c.text += up;
@@ -931,7 +979,7 @@ void Menu::code_press(int k) {
     if (k < letters) {
         code_type(std::string(1, c->alphabet[static_cast<std::size_t>(k)]));
     } else if (k == letters) {
-        if (!c->text.empty()) c->text.pop_back();
+        net::names::rub_out(c->text);
         build_code();
     } else if (c->text.size() >= c->min_length && c->done) {
         auto f = c->done;
@@ -948,7 +996,7 @@ void Menu::build_text() {
     if (t.multiline)
         for (std::size_t at; (at = shown.find('\n')) != std::string::npos;) shown.replace(at, 1, "<br/>");
     impl_->doc->GetElementById("rows")->SetInnerRML(std::string("<div id=\"textbox\"") + (t.multiline ? " class=\"multi\"" : "") +
-                                                    ">" + shown + "<span class=\"tcursor\">|</span></div>");
+                                                    ">" + shown + (t.composing.empty() ? "" : "<span class=\"making\">" + escape(t.composing) + "</span>") + "<span class=\"tcursor\">|</span></div>");
     impl_->doc->GetElementById("note")->SetInnerRML(escape(stack_.back().note));
 }
 
@@ -972,8 +1020,15 @@ void Menu::text_type(const std::string& typed) {
 bool Menu::text_event(const SDL_Event& e) {
     TextInput& t = *stack_.back().text;
     switch (e.type) {
-    case SDL_EVENT_TEXT_INPUT: text_type(e.text.text); return true;
+    case SDL_EVENT_TEXT_EDITING:
+        if (t.composing != e.edit.text) t.composing = e.edit.text, build_text();
+        return true;
+    case SDL_EVENT_TEXT_INPUT:
+        t.composing.clear();
+        text_type(e.text.text);
+        return true;
     case SDL_EVENT_KEY_DOWN:
+        if (!t.composing.empty()) return true; // (the input method's)
         switch (e.key.scancode) {
         case SDL_SCANCODE_ESCAPE: if (!e.key.repeat) pop(); return true;
         case SDL_SCANCODE_BACKSPACE:
@@ -1012,7 +1067,7 @@ bool Menu::text_event(const SDL_Event& e) {
             break;
         case SDL_GAMEPAD_BUTTON_EAST: pop(); break;
         case SDL_GAMEPAD_BUTTON_BACK:
-        case SDL_GAMEPAD_BUTTON_GUIDE: close(); break;
+        case SDL_GAMEPAD_BUTTON_GUIDE: leave(); break;
         default: break;
         }
         return true;
@@ -1029,8 +1084,17 @@ bool Menu::text_event(const SDL_Event& e) {
 bool Menu::code_event(const SDL_Event& e) {
     CodeInput& c = *stack_.back().code;
     const int letters = static_cast<int>(c.alphabet.size());
+    const bool text = typed_name(); // (its letters come as text)
     switch (e.type) {
+    case SDL_EVENT_TEXT_EDITING:
+        if (text && composing_ != e.edit.text) composing_ = e.edit.text, build_code();
+        return true;
+    case SDL_EVENT_TEXT_INPUT:
+        composing_.clear();
+        if (text) c.arrows = false, code_type(e.text.text);
+        return true;
     case SDL_EVENT_KEY_DOWN: {
+        if (!composing_.empty()) return true; // (the input method's)
         switch (e.key.scancode) {
         case SDL_SCANCODE_ESCAPE: if (!e.key.repeat) pop(); return true;
         case SDL_SCANCODE_BACKSPACE: code_press(letters); return true;
@@ -1043,6 +1107,7 @@ bool Menu::code_event(const SDL_Event& e) {
             if (!e.key.repeat) code_press(c.arrows ? c.key : letters + 1);
             return true;
         case SDL_SCANCODE_SPACE: // (a space where the text may have one; else the on-screen key)
+            if (text) return true;
             if (c.alphabet.find(' ') != std::string::npos) code_type(" ");
             else if (!e.key.repeat) code_press(c.key);
             return true;
@@ -1059,6 +1124,8 @@ bool Menu::code_event(const SDL_Event& e) {
                 code_type(clip);
                 SDL_free(clip);
             }
+        } else if (text) {
+            return true;
         } else if (k >= SDLK_A && k <= SDLK_Z) {
             code_type(std::string(1, static_cast<char>('A' + (k - SDLK_A))));
         } else if (k >= SDLK_0 && k <= SDLK_9) {
@@ -1088,7 +1155,7 @@ bool Menu::code_event(const SDL_Event& e) {
         case SDL_GAMEPAD_BUTTON_NORTH: code_press(letters); break;
         case SDL_GAMEPAD_BUTTON_START: code_press(letters + 1); break;
         case SDL_GAMEPAD_BUTTON_BACK:
-        case SDL_GAMEPAD_BUTTON_GUIDE: close(); break;
+        case SDL_GAMEPAD_BUTTON_GUIDE: leave(); break;
         default: break;
         }
         return true;
@@ -1317,7 +1384,7 @@ bool Menu::handle_event(const SDL_Event& e) {
         case SDL_GAMEPAD_BUTTON_START:
         case SDL_GAMEPAD_BUTTON_BACK:
         case SDL_GAMEPAD_BUTTON_GUIDE:
-        case SDL_GAMEPAD_BUTTON_TOUCHPAD: close(); break;
+        case SDL_GAMEPAD_BUTTON_TOUCHPAD: leave(); break;
         default: break;
         }
         return true;

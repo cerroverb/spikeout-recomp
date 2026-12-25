@@ -17,6 +17,9 @@ namespace assets {
 extern const Asset menu_rml, menu_rcss;
 extern Asset faces_bmp; // (not in the program: the players' pictures made from the player's ROM, ui/faces.hpp; menu.cpp)
 extern const Asset font_medium, font_semibold, font_bold_italic; // Barlow Condensed (SIL OFL)
+// Noto Sans CJK Medium (SIL OFL): Japanese and Chinese letters, a face for each region's shapes. And how those letters are
+// typed on a controller (assets/names, from Unicode's Unihan: ui/name_letters.hpp).
+extern const Asset font_cjk, han_txt;
 // Every country's flag (the network seat list) and its RmlUi sprite sheet ("flag-au" and so on), as vf3-recomp has
 // them (its tools/flags/make_flags.py: flag-icons by Panayiotis Lipiridis, MIT, assets/ui/flags-LICENSE.txt)
 extern const Asset flags_png, flags_rcss;

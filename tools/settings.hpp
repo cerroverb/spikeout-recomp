@@ -5,6 +5,8 @@
 // ~/.local/share). Options on the command line win over them for that run.
 #pragma once
 
+#include "net/names.hpp"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -129,6 +131,10 @@ struct Settings {
     int voice_volume = 100;
     // Network play: the name the others see (clean_name's; empty: this computer's user name)
     std::string player_name;
+    // The friends account's name while this computer is logged in to one: the one the others see then ("": no account)
+    std::string account_name;
+    int chinese_simplified = -1; // and which of its letters are shown there: 1 simplified, 0 traditional (-1: by the region)
+    int chinese_way = -1; // how Chinese was last typed on a controller (ui::ChineseWay; -1: never)
     // The ROM set: its zip (spikeofe.zip) or the folder of its files, in UTF-8 (empty: not chosen yet; chosen at the
     // first start and in the menu; a folder on the command line goes over it)
     std::string rom_path;
@@ -200,21 +206,12 @@ inline bool hotkey_key_allowed(const Settings& s, std::size_t h, int scancode) {
     return true;
 }
 
-// A player's name as the others see it (the owner's choice): up to
-// kNameLength of kNameLetters, lower case made upper, anything else left
-// out, no spaces at the ends. The menu's font has only Latin letters.
-constexpr std::size_t kNameLength = 10;
+// A player's name as the others see it: the accounts' rule (net/names.hpp), Japanese and Chinese letters too. The letters the
+// Player name page shows as keys.
 constexpr const char* kNameLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_.";
 
 inline std::string clean_name(const std::string& name) {
-    std::string out;
-    for (char c : name) {
-        const char up = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
-        if (up != '\0' && std::string(kNameLetters).find(up) != std::string::npos && out.size() < kNameLength) out += up;
-    }
-    const auto first = out.find_first_not_of(' ');
-    if (first == std::string::npos) return {};
-    return out.substr(first, out.find_last_not_of(' ') - first + 1);
+    return net::names::clean(name);
 }
 
 // The data folder, ending in a separator.
@@ -275,6 +272,9 @@ inline Settings load_settings(const std::string& path) {
     if (auto it = v.find("front_output"); it != v.end()) s.front_output = it->second;
     if (auto it = v.find("rear_output"); it != v.end()) s.rear_output = it->second;
     if (auto it = v.find("player_name"); it != v.end()) s.player_name = clean_name(it->second);
+    if (auto it = v.find("account_name"); it != v.end()) s.account_name = clean_name(it->second);
+    get("chinese_way", s.chinese_way, -1, 3);
+    get("chinese_simplified", s.chinese_simplified, -1, 1);
     if (auto it = v.find("rom_path"); it != v.end()) s.rom_path = it->second;
     if (auto it = v.find("jit_cache"); it != v.end()) s.jit_cache = it->second;
     get("screen_filter", s.screen_filter, 0, 2);
@@ -348,6 +348,9 @@ inline std::string settings_text(const Settings& s) {
     o << "front_output = " << s.front_output << "\n";
     o << "rear_output = " << s.rear_output << "\n";
     o << "player_name = " << s.player_name << "\n";
+    o << "account_name = " << s.account_name << "\n";
+    o << "chinese_way = " << s.chinese_way << "\n";
+    o << "chinese_simplified = " << s.chinese_simplified << "\n";
     o << "rom_path = " << s.rom_path << "\n";
     o << "jit_cache = " << s.jit_cache << "\n";
     o << "crt_colours = " << s.crt_colours << "\n";

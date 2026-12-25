@@ -2846,12 +2846,13 @@ struct NetGame {
     }
 };
 
-// This computer's player's name for the others: the one set in the menu,
-// else its user's name (tools::clean_name's rules both).
+// This computer's player's name for the others: the friends account's, else the one set in the menu, else its user's name
+// (tools::clean_name's rules all).
 std::string player_name(const tools::Settings& settings) {
+    if (!settings.account_name.empty()) return settings.account_name;
     if (!settings.player_name.empty()) return settings.player_name;
     for (const char* var : {"USERNAME", "USER"})
-        if (const char* v = std::getenv(var); v && *v)
+        if (const char* v = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), var); v && *v) // (UTF-8 on Windows too)
             if (std::string name = tools::clean_name(v); !name.empty()) return name;
     return "PLAYER";
 }
@@ -3458,6 +3459,7 @@ int main(int argc, char** argv) {
         SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
     }
 
+    bool settings_changed = false; // (kept once the menu closes, or at the end)
     Shared shared;
 #ifdef SPIKEOUT_GPU
     if (friends && menu_ready)
@@ -3470,6 +3472,10 @@ int main(int argc, char** argv) {
                                         f.close();
                                         return f ? name : "";
                                     },
+                                    .chinese_way = [&] { return settings.chinese_way; },
+                                    .chose_chinese_way = [&](int way) { settings.chinese_way = way, settings_changed = true; },
+                                    .chinese_simplified = [&] { return settings.chinese_simplified; },
+                                    .chose_chinese_simplified = [&](bool s) { settings.chinese_simplified = s ? 1 : 0, settings_changed = true; },
                                     .faces = ui::make_faces(roms)});
 #endif
     if (!last_crash.empty()) shared.say("THE LAST RUN CRASHED: ESC > GAME > REPORT A PROBLEM", 12);
@@ -4649,7 +4655,6 @@ int main(int argc, char** argv) {
 #ifdef SPIKEOUT_GPU
     // ---- The menu's pages ----
     std::function<ui::MenuPage()> update_page_made; // (the update's page: update_page, below)
-    bool settings_changed = false;
     bool window_moved = false; // (its size or place changed by the player: settings.ini written at the end)
     auto changed = [&] { settings_changed = true; };
     auto back_item = [&] { return ui::MenuItem{"Back", "Back to the previous page.", {}, {}, [&] { menu.pop(); }}; };
@@ -6249,15 +6254,16 @@ int main(int argc, char** argv) {
         return p;
     };
     // The name the others see: typed, or picked like a game's code (the
-    // owner's choice: up to 10 of A-Z, 0-9, space, - _ .).
+    // owner's choice). An account has its own page for it, in the friends panel.
     auto name_page = [&] {
         ui::MenuPage p{"Player name",
-                       "The name the other players see (up to 10: A-Z, 0-9, space, - _ .). Type it, or pick its letters "
+                       "The name the other players see: 12 letters, or 6 in Chinese or Japanese. Type it, or pick its letters "
                        "below. Backspace / Y: delete. Enter / Start: OK.",
                        {}};
         p.code = std::make_shared<ui::CodeInput>();
         p.code->alphabet = tools::kNameLetters;
-        p.code->length = tools::kNameLength;
+        p.code->length = net::names::kWidth;
+        p.code->name = true;
         p.code->min_length = 1;
         p.code->done_label = "OK";
         p.code->text = player_name(settings);
@@ -6648,8 +6654,8 @@ int main(int argc, char** argv) {
                                         "The arcade's link, for friends very close (a LAN, or a few ms apart): each computer "
                                         "runs only its own cabinet.",
                                         {}, {}, [&] { menu.push(direct_page()); }});
-        p.items.push_back({"Player name", "The name the other players see. Enter: change it.", [&] { return player_name(settings); },
-                           {}, [&] { menu.push(name_page()); }});
+        p.items.push_back({"Player name", settings.account_name.empty() ? "The name the other players see. Enter: change it." : "Your account's name. Enter: change it, in your profile.",
+                           [&] { return player_name(settings); }, {}, [&] { settings.account_name.empty() ? menu.push(name_page()) : menu.change_name(); }});
         if (net::report::available()) {
             p.items.push_back({"Send reports", kSendReportsText, [&] { return on_off(settings.send_reports >= 1); },
                                [&](int) {
@@ -6705,7 +6711,7 @@ int main(int argc, char** argv) {
                                    return std::string(netgame->host ? "Hosting, " : "Joined, ") + count;
                                },
                                {}, [&] { menu.push(lobby_page()); }});
-        p.items.push_back({"Resume", "Back to the game.", {}, {}, [&] { menu.close(); }});
+        p.items.push_back({"Resume", "Back to the game.", {}, {}, [&] { menu.leave(); }});
         if (newer_version)
             p.items.push_back({"Version " + newer_version->version + " is out",
                                "This is version " + std::string(net::kVersion) +
@@ -6750,13 +6756,16 @@ int main(int argc, char** argv) {
     // up, down, left, right, enter, or SDL key names) a quarter of a second
     // apart, from the game's frame 300. pad:NAME: a controller's button
     // (SDL's names: pad:a, pad:dpdown, pad:leftshoulder), for the menu.
-    std::vector<int> test_keys; // (a button: kTestPad more)
+    // text:LETTERS: text as an input method gives it.
+    std::vector<int> test_keys; // (a button: kTestPad more; a text: its number in test_texts, below 0)
+    std::vector<std::string> test_texts;
     constexpr int kTestPad = 1000;
-    if (const char* keys = std::getenv("SPIKEOUT_MENU_KEYS")) {
+    if (const char* keys = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "SPIKEOUT_MENU_KEYS")) { // (UTF-8)
         std::string list = keys;
         for (size_t at = 0; at <= list.size();) {
             const size_t comma = std::min(list.find(',', at), list.size());
             const std::string name = list.substr(at, comma - at);
+            if (name.starts_with("text:")) test_keys.push_back(-static_cast<int>(test_texts.size()) - 1), test_texts.push_back(name.substr(5));
             if (name.starts_with("pad:"))
                 if (const auto b = SDL_GetGamepadButtonFromString(name.c_str() + 4); b != SDL_GAMEPAD_BUTTON_INVALID) test_keys.push_back(kTestPad + b);
             const SDL_Scancode sc = name == "esc" ? SDL_SCANCODE_ESCAPE
@@ -6927,14 +6936,17 @@ int main(int argc, char** argv) {
                 const float gone = std::chrono::duration<float>(std::chrono::steady_clock::now() - from).count();
                 int ww = 0, wh = 0;
                 SDL_GetWindowSize(window, &ww, &wh);
+                const bool only_moved = y > 1; // (1 + Y: moved there, not pressed)
+                if (only_moved) y -= 1;
+                static const SDL_MouseID finger = std::getenv("SPIKEOUT_TEST_TAPS_MOUSE") ? 0 : SDL_TOUCH_MOUSEID; // (=1: a mouse's clicks)
                 auto mouse = [&](SDL_EventType type) {
                     SDL_Event m{};
                     m.type = type;
                     const float mx = x * static_cast<float>(ww), my = y * static_cast<float>(wh);
                     if (type == SDL_EVENT_MOUSE_MOTION) {
-                        m.motion.windowID = SDL_GetWindowID(window), m.motion.which = SDL_TOUCH_MOUSEID, m.motion.x = mx, m.motion.y = my;
+                        m.motion.windowID = SDL_GetWindowID(window), m.motion.which = finger, m.motion.x = mx, m.motion.y = my;
                     } else {
-                        m.button.windowID = SDL_GetWindowID(window), m.button.which = SDL_TOUCH_MOUSEID;
+                        m.button.windowID = SDL_GetWindowID(window), m.button.which = finger;
                         m.button.button = SDL_BUTTON_LEFT, m.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN, m.button.clicks = 1;
                         m.button.x = mx, m.button.y = my;
                     }
@@ -6942,10 +6954,11 @@ int main(int argc, char** argv) {
                 };
                 if (!down && gone >= sec) {
                     down = true;
-                    mouse(SDL_EVENT_MOUSE_MOTION), mouse(SDL_EVENT_MOUSE_BUTTON_DOWN);
+                    mouse(SDL_EVENT_MOUSE_MOTION);
+                    if (!only_moved) mouse(SDL_EVENT_MOUSE_BUTTON_DOWN);
                 } else if (down && gone >= sec + 0.12f) {
                     down = false;
-                    mouse(SDL_EVENT_MOUSE_BUTTON_UP);
+                    if (!only_moved) mouse(SDL_EVENT_MOUSE_BUTTON_UP);
                     at += used;
                     if (*at == ',') ++at;
                     std::printf("test tap: %.2f,%.2f on %s\n", x, y, menu.is_open() ? menu.top_name().c_str() : "the game");
@@ -7023,6 +7036,9 @@ int main(int argc, char** argv) {
             if (const int k = test_keys[test_key++]; k >= kTestPad) {
                 key.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
                 key.gbutton.button = static_cast<Uint8>(k - kTestPad), key.gbutton.down = true;
+            } else if (k < 0) {
+                key.type = SDL_EVENT_TEXT_INPUT;
+                key.text.text = test_texts[static_cast<std::size_t>(-k - 1)].c_str();
             } else {
                 key.type = SDL_EVENT_KEY_DOWN;
                 key.key.scancode = static_cast<SDL_Scancode>(k);
@@ -7112,7 +7128,7 @@ int main(int argc, char** argv) {
                     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP || menu_button_held_by == id) continue;
                     if (!menu.capturing()) {
                         menu_button_held_by = id;
-                        if (menu.is_open()) menu.close();
+                        if (menu.is_open()) menu.leave();
                         else open_menu();
                         continue;
                     }
@@ -8061,7 +8077,16 @@ int main(int argc, char** argv) {
             if (doing != friends_doing) friends_doing = doing, friends->doing(doing.first, doing.second);
             if (const uint64_t v = friends->version(); v != friends_version) {
                 friends_version = v;
-                if (const auto seen = friends->view(); seen.state != friends_state) {
+                const auto seen = friends->view();
+                if (const bool none = seen.state == net::FriendsClient::State::no_account; none || seen.known)
+                    if (const std::string name = none ? "" : tools::clean_name(seen.list.me.name); name != settings.account_name) {
+                        settings.account_name = name;
+                        settings_changed = true;
+#ifdef SPIKEOUT_GPU
+                        if (menu_ready && menu.is_open() && menu.top_name() == "Network play") menu.refresh();
+#endif
+                    }
+                if (seen.state != friends_state) {
                     static constexpr const char* kSaid[] = {"no account", "connecting", "online", "no connection", "resting until tomorrow", "turned off"};
                     friends_state = seen.state;
                     std::printf("friends: %s (%zu friends)\n", kSaid[static_cast<int>(seen.state)], seen.list.friends.size());

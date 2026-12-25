@@ -7,12 +7,15 @@
 
 #include "net/friends.hpp"
 #include "ui/faces.hpp"
+#include "ui/name_letters.hpp"
 
 #include <SDL3/SDL.h>
 
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -31,20 +34,24 @@ struct FriendsHost {
     std::function<void(const std::string&)> say;                      // a notice at the bottom, a few seconds
     std::function<std::string()> player_name;                         // for a new account ("" if the player never chose one)
     std::function<std::string(const std::string& code)> save_code;    // the recovery code in a file: its name ("" if it can't)
+    std::function<int()> chinese_way;                                 // how Chinese is typed on a controller (ui::ChineseWay; -1: never chosen),
+    std::function<void(int)> chose_chinese_way;                       // the last one used kept
+    std::function<int()> chinese_simplified;                          // and which letters: 1 simplified, 0 traditional (-1: never chosen)
+    std::function<void(bool)> chose_chinese_simplified;
     Faces faces{};                                                    // the players' pictures (none: a question mark for all)
 };
 
-// A name as the lobby takes it (lobby/src/names.js): capitals, 12 at most, only the letters it may have. (Latin only until
-// the menu has a font for the others.) `end`: the spaces at its ends off too.
-std::string clean_friend_name(const std::string& typed, bool end);
 // "Last seen 2 days ago", from the seconds since.
 std::string last_seen_text(int64_t seconds);
+
+class SwitchMotion;
 
 class FriendsPanel {
 public:
     using Clock = std::chrono::steady_clock;
 
-    FriendsPanel(net::FriendsClient& client, FriendsHost host) : client_(client), host_(std::move(host)) {}
+    FriendsPanel(net::FriendsClient& client, FriendsHost host);
+    ~FriendsPanel();
 
     bool init(Rml::Context* context, SDL_Window* window, const std::set<std::string>& flags);
     void menu_opened();
@@ -53,6 +60,7 @@ public:
     bool open() const { return open_; }
     bool focused() const { return open_ && focus_; } // (it has the highlight and the keys, not the menu)
     void unfocus();
+    void change_name(); // (opened on the account's name and picture: Network play's Player name)
     float room() const; // (how far from the window's right edge the button's left end is, in dp)
     bool wants_text() const;  // (SDL's text input: a name or, on a touch screen, a code being typed)
     bool wants_code() const;  // (and it is a code: no corrections)
@@ -65,18 +73,25 @@ public:
     // The client's news with the menu closed: its answers and notices taken, said at the bottom.
     void news();
 
+    // The player closes the menu: true if something unsaved is asked about first (close_menu once it is answered).
+    bool ask_before_menu() { return ask_first(Leave::menu); }
+
     std::function<void()> focus_changed; // (the menu's highlight shown or hidden)
+    std::function<void()> close_menu;
 
 private:
     enum class Page { friend_, nick, report, request, account, code_have, code_new, code_in, add, friend_code, found, sent, others,
-                      remove, erase, blocked, rename, create, made, letters };
+                      remove, erase, blocked, rename, create, made, letters, unsaved };
+    enum class Leave { stay, page, panel, menu }; // (what closes once a question about unsaved changes is answered)
     // A page over the tabs, and what is typed or chosen on it.
     struct At {
         Page page;
         std::string id{}, name{}, text{}, bad{}, code{};
         int pic = 0, reason = -1;
         bool on = true;     // (report: block too)
-        bool digits = false; // (letters: the numbers' page)
+        int letters = 0;        // (letters: which of the letter pages)
+        std::string keys{};     // (and what is typed of a Chinese letter so far: chinese_picks' keys)
+        std::size_t more = 0;   // (and how many letters to pick from were passed over)
         std::vector<net::FriendsList::Request> players{};
         int chosen = 0;
         float scroll = 0;
@@ -88,6 +103,7 @@ private:
         std::vector<std::function<void()>> parts{}; // a row's own round buttons, or a grid's cells
         std::vector<bool> empty{};                  // (a grid's cells with nothing in them)
         bool grid = false, foot = false, field = false, hold = false;
+        std::optional<bool> turned{}; // (a switch: on or off)
     };
     enum class Device { keys, pad, touch };
 
@@ -111,8 +127,14 @@ private:
     void centre(const char* icon, const std::string& title, const std::string& text);
     void field(const std::string& title, const std::string& text, const std::string& hint);
     void slots(const std::string& text, int groups, bool bad);
-    void grid(const std::vector<std::string>& cells, std::function<void(const std::string&)> pick, const char* cls = "");
+    void grid(const std::vector<std::string>& cells, std::function<void(const std::string&)> pick, const char* cls = "", const std::string& key = {});
     void code_keys();
+    void letter_page(At& at);
+    void letter_tab(int n);
+    void chinese_way(int n);
+    void letter_key(const std::string& what);
+    std::vector<Pick> picks(const At& at) const;
+    void place_text_input();
     void pictures(int chosen);
     void main_button(const char* icon, const std::string& label, std::function<void()> press, bool hold = false);
     void quiet_button(const std::string& label, std::function<void()> press);
@@ -122,6 +144,11 @@ private:
     void focus(bool on);
     void go(At at);
     void back();
+    void close();
+    bool unsaved() const;
+    bool ask_first(Leave to);
+    void left();
+    void letters_done();
     void home(int tab); // (every page closed)
     void choose(int i, bool from_pointer = false);
     void show_chosen(bool scroll);
@@ -159,11 +186,19 @@ private:
     bool menu_ = false, open_ = false, focus_ = false, shown_ = false;
     int tab_ = 0;
     std::vector<At> pages_;
+    Leave leave_ = Leave::stay;
     int tab_chosen_[2] = {0, 0};
     float tab_scroll_[2] = {0, 0};
     int cell_ = 0; // (the column in a grid, kept from row to row)
     Device device_ = Device::keys;
     bool field_tapped_ = false;
+    std::string composing_;  // (what an input method is making, not in the name yet)
+    SDL_Rect text_at_{};     // (where its list goes: under the box typed into)
+    int way_ = 0;            // (how Chinese is typed: ChineseWay)
+    bool simplified_ = false; // (and which Chinese letters are shown)
+    int line_tab_ = 0;       // (the tab the line under them is at)
+    std::unique_ptr<SwitchMotion> switches_;
+    int letters_was_ = 0;    // (the letter page before: its tab's line slides from there)
     std::string busy_; // (an action asked for and not answered: the main button waits)
 
     net::FriendsClient::View view_;

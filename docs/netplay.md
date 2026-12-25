@@ -529,12 +529,13 @@ One Durable Object holds every player; a lobby per region would be the
 next step if that ever gets crowded.
 
 Player names (2026-10-26, the owner's choice): "Player name" in the
-Network play menu, the same page as Join by code: up to 10 of A-Z, 0-9,
+Network play menu, the same page as Join by code: up to 12 of A-Z, 0-9,
 space, - _ . (typed lower case comes out upper case; anything else is left
 out; Ctrl+V, the on-screen keyboard, OK). Kept in settings.ini
 (`player_name`); none set: this computer's user name, cleaned the same
 way (`tools::clean_name`); the others' names shown cleaned too (the
-menu's font has only Latin letters). The game's name in the nearby list
+menu's font may lack a letter; since 2026-12-25 names may have Japanese and
+Chinese letters too, docs/friends-lobby.md). The game's name in the nearby list
 and the lobby is the host's. Seen: a name typed (SPIKE1 X), kept, a game
 hosted and found by it; - and . typed, / left out.
 

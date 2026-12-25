@@ -1,6 +1,8 @@
 #include "ui/friends_panel.hpp"
 
+#include "net/names.hpp"
 #include "ui/assets.hpp"
+#include "ui/switch_motion.hpp"
 
 #include <RmlUi/Core.h>
 
@@ -20,8 +22,7 @@ using State = net::FriendsClient::State;
 using Seconds = std::chrono::duration<double>;
 
 constexpr const char* kCodeLetters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // (as the lobby's: no 0, 1, I, O)
-constexpr std::string_view kNameLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_.";
-constexpr std::size_t kNameLength = 12, kFriendCode = 8, kRecoveryCode = 16;
+constexpr std::size_t kFriendCode = 8, kRecoveryCode = 16;
 constexpr float kMotion = 0.2f; // s
 constexpr double kHoldToDelete = 2; // s
 constexpr float kHoldWidth = 296, kHoldRound = 19; // dp: the button to hold, inside its border, and its round ends
@@ -29,7 +30,7 @@ constexpr float kHoldWidth = 296, kHoldRound = 19; // dp: the button to hold, in
 // A switch, the menu's own (Menu::rebuild): a groove with its top's shadow, a glossy knob.
 std::string switch_rml(bool on) {
     return "<div class=\"switch" + std::string(on ? " on" : "") +
-           "\"><div class=\"shade\"></div><div class=\"knob\"><div class=\"gt\"></div><div class=\"gb\"></div></div></div>";
+           "\"><div class=\"unlit\"></div><div class=\"lit\"></div><div class=\"shade\"></div><div class=\"knob\"><div class=\"gt\"></div><div class=\"gb\"></div></div></div>";
 }
 
 std::string escape(const std::string& s) {
@@ -101,15 +102,6 @@ std::string wait_text(int seconds) {
 
 } // namespace
 
-std::string clean_friend_name(const std::string& typed, bool end) {
-    std::string o;
-    for (const char c : upper(typed))
-        if (o.size() < kNameLength && kNameLetters.find(c) != std::string_view::npos && !(o.empty() && c == ' ')) o += c;
-    if (end)
-        while (!o.empty() && o.back() == ' ') o.pop_back();
-    return o;
-}
-
 std::string last_seen_text(int64_t s) {
     const int64_t min = s / 60, hours = s / 3600, days = s / 86400;
     if (min < 2) return "Last seen just now";
@@ -122,6 +114,10 @@ std::string last_seen_text(int64_t s) {
 
 // ---- The document ----
 
+FriendsPanel::FriendsPanel(net::FriendsClient& client, FriendsHost host) : client_(client), host_(std::move(host)), switches_(std::make_unique<SwitchMotion>()) {}
+
+FriendsPanel::~FriendsPanel() = default;
+
 bool FriendsPanel::init(Rml::Context* context, SDL_Window* window, const std::set<std::string>& flags) {
     ctx_ = context, window_ = window, flags_ = &flags;
     assets::faces_bmp = {host_.faces.bmp.data(), host_.faces.bmp.size()};
@@ -131,6 +127,11 @@ bool FriendsPanel::init(Rml::Context* context, SDL_Window* window, const std::se
                               std::string(assets::flags_rcss.text()) + host_.faces.rcss + "</style>");
     doc_ = ctx_->LoadDocumentFromMemory(page);
     have_faces = !host_.faces.bmp.empty();
+    way_ = host_.chinese_way ? host_.chinese_way() : -1;
+    const int simplified = host_.chinese_simplified ? host_.chinese_simplified() : -1;
+    simplified_ = simplified < 0 ? region() != Region::taiwan && region() != Region::hong_kong : simplified == 1;
+    if (way_ < 0 || way_ >= kChineseWays) // (what most there use)
+        way_ = static_cast<int>(region() == Region::taiwan ? ChineseWay::bopomofo : region() == Region::hong_kong ? ChineseWay::quick : ChineseWay::pinyin);
     if (doc_) doc_->SetClass("gone", true);
     return doc_ != nullptr;
 }
@@ -151,7 +152,7 @@ void FriendsPanel::menu_opened() {
 void FriendsPanel::menu_closed() {
     if (!doc_ || !menu_) return;
     menu_ = open_ = focus_ = false;
-    pages_.clear();
+    pages_.clear(), leave_ = Leave::stay;
     pointer_down_ = dragging_ = false;
     hold(false);
     doc_->SetClass("menu", false), doc_->SetClass("open", false), doc_->SetClass("gone", true);
@@ -171,7 +172,7 @@ void FriendsPanel::set_open(bool open, bool focused) {
         doc_->SetClass("gone", false);
         rml_.clear(), was_.clear(), page_.clear(); // (nothing slides from where it was before)
     } else {
-        pages_.clear(), gone_at_ = Clock::now() + std::chrono::milliseconds(250);
+        pages_.clear(), leave_ = Leave::stay, gone_at_ = Clock::now() + std::chrono::milliseconds(250);
         hold(false);
     }
     doc_->SetClass("open", open);
@@ -194,7 +195,7 @@ void FriendsPanel::unfocus() { focus(false); }
 // ---- What is on it ----
 
 std::string FriendsPanel::page_id() const {
-    if (!pages_.empty()) return "p" + std::to_string(static_cast<int>(pages_.back().page)) + pages_.back().id + (pages_.back().digits ? "d" : "");
+    if (!pages_.empty()) return "p" + std::to_string(static_cast<int>(pages_.back().page)) + pages_.back().id + (pages_.back().page == Page::letters ? "l" + std::to_string(pages_.back().letters) : "");
     if (view_.state == State::no_account) return view_.saved.empty() ? "welcome" : "saved";
     if (view_.state == State::resting || view_.state == State::turned_off) return "rest";
     return "l" + std::to_string(tab_);
@@ -231,6 +232,7 @@ void FriendsPanel::toggle(const char* name, const std::string& text, bool on, co
         j.set(what, !on);
         client_.set(std::move(j));
     });
+    spots_.back().turned = on;
 }
 
 void FriendsPanel::section(const std::string& text) {
@@ -259,7 +261,7 @@ void FriendsPanel::centre(const char* name, const std::string& title, const std:
 }
 
 void FriendsPanel::field(const std::string& title, const std::string& text, const std::string& hint) {
-    section(text.empty() ? title : title + ", " + std::to_string(text.size()) + "/" + std::to_string(kNameLength));
+    section(text.empty() ? title : title + ", " + net::names::used_text(text));
     const std::size_t i = spot("field", [this] {
         if (device_ == Device::pad) {
             At letters{.page = Page::letters};
@@ -273,6 +275,7 @@ void FriendsPanel::field(const std::string& title, const std::string& text, cons
     const bool here = focus_ && chosen_ == static_cast<int>(i) && (device_ == Device::keys || field_tapped_);
     rml_ += "<div class=\"row fld\" id=\"s" + std::to_string(i) + "\"><div class=\"box\">" +
             (text.empty() && !here ? "<span class=\"hint\">" + escape(hint) + "</span>" : "<span>" + escape(text) + "</span>") +
+            (here && !composing_.empty() ? "<span class=\"making\">" + escape(composing_) + "</span>" : "") +
             (here ? "<span class=\"cur\">|</span>" : "") + "</div></div>";
 }
 
@@ -287,8 +290,9 @@ void FriendsPanel::slots(const std::string& text, int groups, bool bad) {
     rml_ += "</div>";
 }
 
-void FriendsPanel::grid(const std::vector<std::string>& cells, std::function<void(const std::string&)> pick, const char* cls) {
-    const std::size_t i = spot("grid " + cells.front(), {});
+void FriendsPanel::grid(const std::vector<std::string>& cells, std::function<void(const std::string&)> pick, const char* cls,
+                        const std::string& key) {
+    const std::size_t i = spot("grid " + (key.empty() ? cells.front() : key), {});
     spots_[i].grid = true;
     rml_ += "<div class=\"ky\" id=\"s" + std::to_string(i) + "\">";
     for (std::size_t c = 0; c < cells.size(); ++c) {
@@ -418,7 +422,7 @@ void FriendsPanel::no_account(const net::FriendsClient::View& v) {
             rml_ += "<div class=\"wl\">" + icon(i) + "<span>" + t + "</span></div>";
         main_button("", "Create account", [this] {
             At at{.page = Page::create};
-            at.text = host_.player_name ? clean_friend_name(host_.player_name(), true) : "";
+            at.text = host_.player_name ? net::names::clean(host_.player_name()) : "";
             go(at);
         });
         quiet_button("I have an account", log_in);
@@ -463,7 +467,7 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         who(f->shown(), f->pic, {f->nick.empty() ? "Friend code ends in " + f->tail : "Their name: " + f->name}, f->country);
         field("Your nickname for them", at.text, "Type a nickname");
         words("Only you see it. Empty: their own name.");
-        main_button("", "Save", [this, id = f->id] { busy_ = "nick", client_.nick(id, clean_friend_name(pages_.back().text, true)); });
+        main_button("", "Save", [this, id = f->id] { busy_ = "nick", client_.nick(id, net::names::clean(pages_.back().text)); });
         break;
     }
     case Page::request: {
@@ -483,6 +487,7 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         section("Also");
         row("block", "a", icon("ban") + label("Block " + at.name) + switch_rml(at.on),
             [this] { pages_.back().on = !pages_.back().on, dirty_ = true; });
+        spots_.back().turned = at.on;
         words("We get their name and your reason.");
         main_button("", "Send report", [this] {
             const At& r = pages_.back();
@@ -627,27 +632,165 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         words("For a new or lost device. Or later, in Account.");
         main_button("", "Go to friends", [this] { home(0); });
         break;
-    case Page::letters: {
-        rml_ += "<div class=\"box\" style=\"font-size: 27dp; height: 46dp; line-height: 46dp; border-color: #ff6a1f; margin: 8dp 0 6dp 0;\"><span>" + escape(at.text) +
-                "</span><span class=\"cur\">|</span></div>";
-        rml_ += "<div class=\"lt\"><div class=\"kc two\">LB</div><div class=\"l1" + std::string(at.digits ? "" : " c") + "\" id=\"l0\">ABC</div><div class=\"l1" + (at.digits ? " c" : "") +
-                "\" id=\"l1\">123</div><div class=\"kc two\">RB</div></div>";
-        auto pick = [this](const std::string& c) { c == "Delete" ? rub_out() : type(c == "Space" ? " " : c); };
-        for (const char* r : at.digits ? std::vector<const char*>{"1234567890", "-_.       "} : std::vector<const char*>{"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-_. "}) {
-            std::vector<std::string> cells;
-            for (const char* c = r; *c; ++c) cells.push_back(*c == ' ' ? "" : std::string(1, *c));
-            grid(cells, pick);
-        }
-        grid({"Delete", "Space"}, pick, " w");
-        words(std::to_string(at.text.size()) + "/" + std::to_string(kNameLength));
-        main_button("", "OK", [this] {
-            const std::string text = pages_.back().text;
-            back();
-            if (std::string* t = typed()) *t = text;
+    case Page::unsaved: {
+        const At& form = pages_[pages_.size() - 2];
+        const auto* f = find(l.friends, form.id);
+        const std::string text = net::names::clean(form.text);
+        who(!text.empty() ? text : f ? f->name : me.name, f ? f->pic : form.pic, {"Not saved yet"});
+        act("x", "Don't save", [this] {
+            pages_.pop_back();
+            left();
+        });
+        words("Go back to keep editing.");
+        main_button("", "Save", [this] {
+            pages_.pop_back(), dirty_ = true;
+            const At& p = pages_.back();
+            if (p.page == Page::nick) busy_ = "nick", client_.nick(p.id, net::names::clean(p.text));
+            else send_name();
+            if (busy_.empty()) leave_ = Leave::stay; // (no name typed: back at its field)
         });
         break;
     }
+    case Page::letters: {
+        letter_page(at);
+        main_button("", "OK", [this] { back(); }); // (B the same: nothing typed is lost)
+        break;
     }
+    }
+}
+
+// ---- The letter pages (a controller) ----
+
+namespace {
+// A row's letters, a space where it has none (UTF-8).
+std::vector<std::string> cells_of(const char* row) {
+    std::vector<std::string> cells;
+    for (std::size_t at = 0; row[at];) {
+        std::string c;
+        net::names::put(c, net::names::next(row, at));
+        cells.push_back(c == " " ? "" : c);
+    }
+    return cells;
+}
+constexpr const char* kLetterTabs[] = {"ABC", "あ", "ア", "中", "123"};
+constexpr int kKana = 1, kKatakana = 2, kChinese = 3;
+constexpr const char* kWays[kChineseWays] = {"拼音", "注音", "倉頡", "速成"};
+constexpr const char *kTraditional = "繁體", *kSimplified = "简体"; // (the letters shown now; pressed: the other)
+constexpr const char* kAdd = "+"; // (letter_key: "+陳" a letter, "=3" the picks' third, ">" more of them)
+} // namespace
+
+std::vector<Pick> FriendsPanel::picks(const At& at) const {
+    if (at.letters == kChinese) return chinese_picks(static_cast<ChineseWay>(way_), at.keys, simplified_);
+    return at.letters == kKana ? kanji_picks(at.text) : std::vector<Pick>{};
+}
+
+void FriendsPanel::letter_page(At& at) {
+    const bool chinese = at.letters == kChinese, parts = chinese && way_ >= static_cast<int>(ChineseWay::cangjie);
+    std::string keys = at.keys;
+    if (parts) {
+        keys.clear();
+        for (const char k : at.keys) keys += cangjie_part(k);
+    }
+    rml_ += "<div class=\"nb\"><span>" + escape(at.text) + "</span>";
+    if (!keys.empty() || !composing_.empty()) rml_ += "<span class=\"making\">" + escape(keys + composing_) + "</span>";
+    rml_ += "<span class=\"cur\">|</span><div class=\"used\">" + net::names::used_text(at.text, at.letters >= kKana && at.letters <= kChinese) + "</div></div>";
+    rml_ += "<div class=\"lt\"><div class=\"kc two\">LB</div>";
+    for (int i = 0; i < 5; ++i) rml_ += "<div class=\"l1" + std::string(i == at.letters ? " c" : "") + "\" id=\"l" + std::to_string(i) + "\">" + kLetterTabs[i] + "</div>";
+    rml_ += "<div class=\"kc two\">RB</div><div id=\"lbar\"></div></div>";
+    if (chinese) {
+        rml_ += "<div class=\"mt\"><div class=\"kc\">X</div>";
+        for (int i = 0; i < kChineseWays; ++i) rml_ += "<div class=\"m1" + std::string(i == way_ ? " c" : "") + "\" id=\"m" + std::to_string(i) + "\">" + kWays[i] + "</div>";
+        rml_ += "</div>";
+    }
+    auto grid_of = [this](const std::vector<std::string>& cells, const std::function<std::string(const std::string&)>& what, const char* cls, const std::string& key) {
+        grid(cells, [this, what](const std::string& c) { letter_key(what(c)); }, cls, key);
+    };
+    auto add = [](const std::string& c) { return kAdd + c; };
+    // What can be picked: ten, or nine and the way to the next nine.
+    if (chinese || at.letters == kKana) {
+        const std::vector<Pick> all = picks(at);
+        if (all.empty()) {
+            rml_ += "<div class=\"ph\"></div>"; // (their row kept: the keys stay where they are)
+        } else {
+            if (at.more >= all.size()) at.more = 0;
+            const bool more = all.size() > 10;
+            std::vector<std::string> cells;
+            for (std::size_t i = 0; i < (more ? 9u : 10u); ++i) cells.push_back(at.more + i < all.size() ? all[at.more + i].letter : "");
+            if (more) cells.push_back("›");
+            grid_of(cells, [](const std::string& c) { return c == "›" ? ">" : "=" + c; }, " sg", "picks");
+        }
+    }
+    static const std::vector<const char*> kRows[] = {{"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-_. "},
+                                                     {"あかさたなはまやらわ", "いきしちにひみ り ", "うくすつぬふむゆるを", "えけせてねへめ れー", "おこそとのほもよろん"},
+                                                     {"アカサタナハマヤラワ", "イキシチニヒミ リ ", "ウクスツヌフムユルヲ", "エケセテネヘメ レー", "オコソトノホモヨロン"},
+                                                     {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ    "},
+                                                     {"1234567890", "-_.       "}},
+                                         kBopomofo{"ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎ", "ㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘ", "ㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟ", "ㄠㄡㄢㄣㄤㄥㄦ   "},
+                                         kCangjie{"手田水口廿卜山戈人心", "日尸木火土竹十大中 ", " 難金女月弓一   "}; // (as on a keyboard: Q W E ...)
+    const auto& rows = !chinese ? kRows[at.letters] : way_ == static_cast<int>(ChineseWay::bopomofo) ? kBopomofo : parts ? kCangjie : kRows[kChinese];
+    for (std::size_t i = 0; i < rows.size(); ++i) grid_of(cells_of(rows[i]), add, "", "row" + std::to_string(i));
+    auto word = [](const std::string& c) { return c; };
+    if (at.letters == kKana || at.letters == kKatakana) grid_of({"Delete", "゛゜小"}, word, " w", "words");
+    else if (chinese) grid_of({"Delete", simplified_ ? kSimplified : kTraditional}, word, " w", "words");
+    else grid_of({"Delete", "Space"}, word, " w", "words");
+}
+
+void FriendsPanel::letter_tab(int n) {
+    At& at = pages_.back();
+    letters_was_ = at.letters;
+    at.letters = (n + 5) % 5, at.keys.clear(), at.more = 0;
+    chosen_ = 0, cell_ = 0, at.chosen = 0, at.scroll = 0, dirty_ = true;
+}
+
+void FriendsPanel::chinese_way(int n) {
+    way_ = (n + kChineseWays) % kChineseWays;
+    pages_.back().keys.clear(), pages_.back().more = 0, dirty_ = true;
+    if (host_.chose_chinese_way) host_.chose_chinese_way(way_);
+}
+
+// A key of the letter pages: "+" and a letter, "=" and one of the picks, ">" more of those, or Delete, Space, ゛゜小.
+void FriendsPanel::letter_key(const std::string& what) {
+    At& at = pages_.back();
+    const std::string letter = what.substr(1);
+    dirty_ = true;
+    if (what == ">") {
+        at.more += 9;
+        return;
+    }
+    if (what[0] == '=') {
+        const auto all = picks(at);
+        const auto p = std::find_if(all.begin(), all.end(), [&](const Pick& x) { return x.letter == letter; });
+        if (p == all.end()) return;
+        std::string text = at.text;
+        for (std::size_t i = 0; i < p->takes; ++i) net::names::rub_out(text);
+        if (net::names::width(text) + 2 > net::names::kWidth) return host_.say("A NAME CAN'T BE LONGER");
+        at.text = text + letter, at.keys.clear(), at.more = 0;
+        return;
+    }
+    at.more = 0;
+    if (what == "Delete") return rub_out();
+    if (what == kTraditional || what == kSimplified) {
+        simplified_ = !simplified_;
+        if (picks(at).empty()) at.keys.clear(); // (typed for a letter the other hasn't)
+        if (host_.chose_chinese_simplified) host_.chose_chinese_simplified(simplified_);
+        return;
+    }
+    if (what == "Space") return type(" ");
+    if (what == "゛゜小") {
+        at.text = next_kana(at.text);
+        return;
+    }
+    if (at.letters != kChinese) return type(letter);
+    std::string key = letter;
+    if (way_ == static_cast<int>(ChineseWay::pinyin)) key = std::string(1, static_cast<char>(letter[0] - 'A' + 'a'));
+    if (way_ >= static_cast<int>(ChineseWay::cangjie))
+        for (char k = 'A'; k <= 'Y'; ++k)
+            if (cangjie_part(k) == letter) key = std::string(1, k);
+    std::string keys = at.keys;
+    if (way_ == static_cast<int>(ChineseWay::quick) && keys.size() == 2) keys.clear(); // (the next letter's)
+    keys += key;
+    if (chinese_picks(static_cast<ChineseWay>(way_), keys, simplified_).empty()) return host_.say("NO LETTER IS TYPED THAT WAY");
+    at.keys = keys;
 }
 
 void FriendsPanel::body(const net::FriendsClient::View& v) {
@@ -670,12 +813,16 @@ void FriendsPanel::header() {
     const bool tabs = pages_.empty() && s != State::no_account && s != State::resting && s != State::turned_off;
     static const std::string kTitles[] = {"", "Nickname", "Report player", "", "Account", "Recovery code", "Recovery code", "Recovery code", "Add friend", "Friend code",
                                           "Add friend", "Request sent", "Other devices", "Remove account", "Delete account", "Blocked players", "Name and picture", "Create account",
-                                          "Account ready", "Name"};
+                                          "Account ready", "Name", "Unsaved changes"};
     const bool made = !pages_.empty() && pages_.back().page == Page::made;
     std::string id = tabs ? "tabs" : pages_.empty() ? "none" : "page" + std::to_string(static_cast<int>(pages_.back().page));
     const bool shown = view_.state == State::online && view_.list.me.online;
     id += std::to_string(static_cast<int>(device_)) + (tabs ? "f" + std::to_string(view_.list.me.pic) + (shown ? "+" : "-") : "");
-    if (id != head_id_) {
+    // (the line under the tabs: from where it is now, the header made again (another device's keys) or not)
+    float line_left = -1, line_width = 0;
+    if (Rml::Element* bar = el("fbar"); bar && !head_id_.empty()) line_left = bar->GetOffsetLeft(), line_width = bar->GetOffsetWidth();
+    const bool again = id != head_id_;
+    if (again) {
         head_id_ = id;
         const bool pad = device_ == Device::pad;
         std::string r;
@@ -695,9 +842,16 @@ void FriendsPanel::header() {
             if (Rml::Element* t = el("t" + std::to_string(i))) t->SetClass("c", i == tab_);
         if (Rml::Element* d = el("fdot")) d->SetClass("on", s == State::online && view_.list.me.online);
         doc_->UpdateDocument();
-        if (Rml::Element *t = el("t" + std::to_string(tab_)), *bar = el("fbar"); t && bar) { // (as wide as its tab; it slides: friends.rcss)
-            bar->SetProperty(Rml::PropertyId::Left, Rml::Property(t->GetOffsetLeft(), Rml::Unit::PX));
-            bar->SetProperty(Rml::PropertyId::Width, Rml::Property(t->GetOffsetWidth(), Rml::Unit::PX));
+        if (Rml::Element *t = el("t" + std::to_string(tab_)), *bar = el("fbar"); t && bar) { // (as wide as its tab; it slides there from the last one)
+            const Rml::Property left(t->GetOffsetLeft(), Rml::Unit::PX), width(t->GetOffsetWidth(), Rml::Unit::PX);
+            if (line_left < 0) bar->SetProperty(Rml::PropertyId::Left, left), bar->SetProperty(Rml::PropertyId::Width, width);
+            else if (again || line_tab_ != tab_) {
+                const Rml::Property left_was(line_left, Rml::Unit::PX), width_was(line_width, Rml::Unit::PX);
+                const Rml::Tween ease(Rml::Tween::Cubic, Rml::Tween::Out);
+                bar->Animate("left", left, kMotion, ease, 1, false, 0, &left_was);
+                bar->Animate("width", width, kMotion, ease, 1, false, 0, &width_was);
+            }
+            line_tab_ = tab_;
         }
     }
 }
@@ -741,12 +895,17 @@ void FriendsPanel::build() {
     header();
     doc_->SetClass("two", std::count_if(spots_.begin(), spots_.end(), [](const Spot& s) { return s.foot; }) > 1);
     doc_->SetClass("none", foot_.empty());
+    // (the button at the bottom first: the old one could have the id of a new row, which was then measured there)
+    if (foot_ != foot_was || !same) el("pm")->SetInnerRML(foot_);
     if (rml_ != rml_was || !same) {
         for (const std::string& m : moving_)
             if (Rml::Element* e = el(m)) e->RemoveProperty("top"), e->RemoveProperty("left"), e->RemoveProperty("opacity");
         moving_.clear();
         el("pi")->SetInnerRML(rml_);
         doc_->UpdateDocument();
+        switches_->page(id);
+        for (std::size_t i = 0; i < spots_.size(); ++i)
+            if (spots_[i].turned) switches_->shown(el("s" + std::to_string(i)), spots_[i].key, *spots_[i].turned);
         list->SetScrollTop(same ? scroll : pages_.empty() ? (id[0] == 'l' ? tab_scroll_[tab_] : 0) : pages_.back().scroll);
         // Motion: what moved slides, what is new comes in; another page comes in whole; between the tabs nothing moves.
         std::vector<std::pair<std::string, float>> now;
@@ -767,11 +926,20 @@ void FriendsPanel::build() {
                 if (w == was_.end()) slide(parts_shown_[i].first, "left", dp(20), true);
                 else if (std::abs(w->second - now[i].second) > 0.5f) slide(parts_shown_[i].first, "top", w->second - now[i].second, false);
             }
-        } else if (!page_.empty() && !(id[0] == 'l' && page_[0] == 'l')) slide("pi", "left", id[0] == 'l' ? dp(-18) : dp(18), true);
+        } else if (!page_.empty() && !(id[0] == 'l' && page_[0] == 'l') && !(el("lbar") && page_.starts_with(id.substr(0, id.size() - 1)))) slide("pi", "left", id[0] == 'l' ? dp(-18) : dp(18), true);
         moving_until_ = Clock::now() + std::chrono::milliseconds(static_cast<int>(kMotion * 1000) + 60);
         was_ = std::move(now);
     }
-    if (foot_ != foot_was || !same) el("pm")->SetInnerRML(foot_);
+    // (the letter pages' line, as wide as its tab: it slides from the last one's)
+    if (Rml::Element* bar = el("lbar")) {
+        doc_->UpdateDocument();
+        Rml::Element *to = el("l" + std::to_string(pages_.back().letters)), *from = el("l" + std::to_string(letters_was_));
+        bar->SetProperty(Rml::PropertyId::Width, Rml::Property(to->GetOffsetWidth(), Rml::Unit::PX));
+        const Rml::Property at(from->GetOffsetLeft(), Rml::Unit::PX), end(to->GetOffsetLeft(), Rml::Unit::PX);
+        if (from != to) bar->Animate("left", end, kMotion, Rml::Tween(Rml::Tween::Cubic, Rml::Tween::Out), 1, false, 0, &at);
+        else bar->SetProperty(Rml::PropertyId::Left, end);
+        letters_was_ = pages_.back().letters;
+    }
     page_ = id;
     show_chosen(!same || (chosen_ < static_cast<int>(spots_.size()) && spots_[static_cast<std::size_t>(chosen_)].key != had));
 }
@@ -834,6 +1002,7 @@ void FriendsPanel::update(float width, float height) {
         if (b != button_rml_) button_rml_ = b, el("fw")->SetInnerRML(b);
         if (open_) build();
     }
+    place_text_input();
     if (holding_) {
         const double s = Seconds(now - hold_from_).count();
         if (Rml::Element* e = el("fhold")) { // (its front straight; round only where it meets the button's round end)
@@ -882,6 +1051,7 @@ void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
     At* top = pages_.empty() ? nullptr : &pages_.back();
     const auto on = [&](Page p) { return top && top->page == p; };
     if (!a.why.empty()) {
+        if (a.to == "set" || a.to == "nick") leave_ = Leave::stay; // (not saved: the page stays, with why)
         const std::string text = error_text(a);
         if (a.to == "blocked" && on(Page::blocked)) return;
         if ((a.to == "find" && on(Page::friend_code)) || (a.to == "enter" && on(Page::code_in)) || (a.to == "create" && on(Page::create)) ||
@@ -908,8 +1078,8 @@ void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
         if (on(Page::account)) go({.page = Page::blocked, .players = a.players});
         else if (on(Page::blocked)) top->players = a.players;
     } else if (a.to == "unblock" && on(Page::blocked)) client_.blocked();
-    else if (a.to == "nick") host_.say("NICKNAME SAVED"), on(Page::nick) ? back() : void();
-    else if (a.to == "set" && on(Page::rename)) host_.say("SAVED"), back();
+    else if (a.to == "nick") host_.say("NICKNAME SAVED"), on(Page::nick) ? left() : void();
+    else if (a.to == "set" && on(Page::rename)) host_.say("SAVED"), left();
     else if (a.to == "report") {
         const bool block = top && top->on;
         host_.say(block ? "REPORT SENT, PLAYER BLOCKED" : "REPORT SENT");
@@ -919,7 +1089,7 @@ void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
 
 void FriendsPanel::send_name() {
     At& at = pages_.back();
-    at.text = clean_friend_name(at.text, true), dirty_ = true;
+    at.text = net::names::clean(at.text), dirty_ = true;
     if (at.text.empty()) return host_.say("TYPE A NAME FIRST"), choose(0);
     at.bad.clear();
     if (at.page == Page::create) return busy_ = "create", client_.create(at.text, at.pic);
@@ -953,7 +1123,54 @@ void FriendsPanel::go(At at) {
     dirty_ = true;
 }
 
+// A name, a picture or a nickname changed and not saved (nor being saved now).
+bool FriendsPanel::unsaved() const {
+    if (pages_.empty() || busy_ == "set" || busy_ == "nick") return false;
+    const At& p = pages_.back();
+    const std::string text = net::names::clean(p.text);
+    if (p.page == Page::rename) return p.pic != view_.list.me.pic || (!text.empty() && text != view_.list.me.name);
+    if (p.page != Page::nick) return false;
+    return std::any_of(view_.list.friends.begin(), view_.list.friends.end(), [&](const auto& f) { return f.id == p.id && f.nick != text; });
+}
+
+// Before the page, the panel or the menu closes: true if the player is asked about unsaved changes first.
+bool FriendsPanel::ask_first(Leave to) {
+    if (pages_.empty() || !open_) return false;
+    if (pages_.back().page == Page::letters) letters_done();
+    if (pages_.back().page != Page::unsaved) {
+        if (!unsaved()) return false;
+        go({.page = Page::unsaved, .chosen = 99}); // (on Save)
+    }
+    leave_ = to;
+    focus(true);
+    return true;
+}
+
+// The form is done with (saved or not): the page closed, and what was closing with it.
+void FriendsPanel::left() {
+    const Leave to = std::exchange(leave_, Leave::stay);
+    busy_.clear(), field_tapped_ = false;
+    if (!pages_.empty()) pages_.pop_back();
+    dirty_ = true;
+    if (to == Leave::panel) set_open(false, false);
+    else if (to == Leave::menu && close_menu) close_menu();
+}
+
+// The letter pages closed, the name typed there put into the form.
+void FriendsPanel::letters_done() {
+    const std::string text = net::names::clean(pages_.back().text);
+    pages_.pop_back(), dirty_ = true;
+    if (std::string* t = typed()) *t = text;
+}
+
+void FriendsPanel::close() {
+    if (!ask_first(Leave::panel)) set_open(false, false);
+}
+
 void FriendsPanel::back() {
+    if (!pages_.empty() && pages_.back().page == Page::letters) return busy_.clear(), letters_done();
+    if (!pages_.empty() && pages_.back().page == Page::unsaved) leave_ = Leave::stay;
+    else if (ask_first(Leave::page)) return;
     busy_.clear(), field_tapped_ = false;
     hold(false);
     if (pages_.empty()) return set_open(false, false);
@@ -1042,6 +1259,27 @@ bool FriendsPanel::wants_text() const {
     return on_field() || (!pages_.empty() && pages_.back().page == Page::letters);
 }
 
+// Where the input method's list goes: under the box typed into.
+void FriendsPanel::place_text_input() {
+    if (!wants_text()) return composing_.clear();
+    Rml::Element* box = typing_code() ? el("pl") : !pages_.empty() && pages_.back().page == Page::letters ? el("pi") : el("s" + std::to_string(chosen_));
+    if (!box) return;
+    const Rml::Vector2f at = box->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const float d = std::max(0.1f, SDL_GetWindowPixelDensity(window_));
+    const SDL_Rect r{static_cast<int>(at.x / d), static_cast<int>(at.y / d), static_cast<int>(box->GetOffsetWidth() / d), static_cast<int>(dp(50) / d)};
+    if (SDL_RectsEqual(&r, &text_at_)) return;
+    text_at_ = r;
+    SDL_SetTextInputArea(window_, &r, 0);
+}
+
+void FriendsPanel::change_name() {
+    if (open_ && ((!pages_.empty() && pages_.back().page == Page::rename) || ask_first(Leave::page))) return focus(true); // (there already, or something unsaved)
+    set_open(true, true);
+    if (view_.state == State::no_account || !view_.known) return;
+    home(1);
+    go({.page = Page::rename, .text = view_.list.me.renamed ? "" : view_.list.me.name, .pic = view_.list.me.pic});
+}
+
 bool FriendsPanel::wants_code() const { return typing_code(); }
 
 void FriendsPanel::type(const std::string& s) {
@@ -1053,17 +1291,19 @@ void FriendsPanel::type(const std::string& s) {
             if (t->size() < n && std::string_view(kCodeLetters).find(c) != std::string_view::npos) *t += c;
         if (t->size() == n) choose(static_cast<int>(spots_.size()) - 1); // (whole: on to the button)
     } else {
-        const std::string full = clean_friend_name(*t + s, false);
-        if (full == *t && t->size() >= kNameLength) host_.say("A NAME CAN'T BE LONGER");
-        *t = full;
+        std::string whole = *t, added = net::names::clean(s, false); // (each cut at a name's length: both, to know if any was left off)
+        *t = net::names::clean(whole + s, false);
+        if (net::names::width(whole) + net::names::width(added) > net::names::kWidth) host_.say("A NAME CAN'T BE LONGER");
     }
     pages_.back().bad.clear(), dirty_ = true;
 }
 
 void FriendsPanel::rub_out() {
     std::string* t = typed();
-    if (!t || t->empty() || !busy_.empty()) return;
-    t->pop_back();
+    if (!t || !busy_.empty()) return;
+    if (std::string& keys = pages_.back().keys; !keys.empty()) return net::names::rub_out(keys), pages_.back().more = 0, dirty_ = true, void();
+    if (t->empty()) return;
+    net::names::rub_out(*t);
     pages_.back().bad.clear(), dirty_ = true;
 }
 
@@ -1079,6 +1319,7 @@ void FriendsPanel::paste() {
 bool FriendsPanel::key(const SDL_KeyboardEvent& k) {
     const bool letters = !pages_.empty() && pages_.back().page == Page::letters;
     const bool typing = on_field() || letters || typing_code();
+    if (typing && !composing_.empty()) return true; // (the input method's)
     if (typing) {
         if (k.scancode == SDL_SCANCODE_BACKSPACE) return rub_out(), true;
         if ((k.mod & SDL_KMOD_CTRL) && k.key == SDLK_V) return paste(), true;
@@ -1108,7 +1349,7 @@ bool FriendsPanel::key(const SDL_KeyboardEvent& k) {
         if (!k.repeat && !typing) next_tab(k.scancode == SDL_SCANCODE_Q ? -1 : +1);
         break;
     case SDL_SCANCODE_F:
-        if (!k.repeat && !typing) set_open(false, false);
+        if (!k.repeat && !typing) close();
         break;
     default: break;
     }
@@ -1125,10 +1366,14 @@ bool FriendsPanel::button(int b) {
     case SDL_GAMEPAD_BUTTON_SOUTH: press_chosen(); break;
     case SDL_GAMEPAD_BUTTON_EAST: back(); break;
     case SDL_GAMEPAD_BUTTON_NORTH: rub_out(); break;
-    case SDL_GAMEPAD_BUTTON_WEST: set_open(false, false); break;
+    case SDL_GAMEPAD_BUTTON_WEST:
+        if (!letters) close();
+        else if (pages_.back().letters == kChinese) chinese_way(way_ + 1);
+        else if (pages_.back().letters == kKana || pages_.back().letters == kKatakana) letter_key("゛゜小");
+        break;
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-        if (letters) pages_.back().digits = !pages_.back().digits, dirty_ = true;
+        if (letters) letter_tab(pages_.back().letters + (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? -1 : +1));
         else next_tab(b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? -1 : +1);
         break;
     default: return false; // (Start, Back, Guide: the menu closes)
@@ -1140,7 +1385,8 @@ std::string FriendsPanel::hit() const {
     for (Rml::Element* e = ctx_->GetHoverElement(); e; e = e->GetParentNode()) {
         if (e->GetOwnerDocument() != doc_) return "";
         const std::string& id = e->GetId();
-        if (id == "fw" || id == "fback" || id == "t0" || id == "t1" || id == "l0" || id == "l1") return id;
+        if (id == "fw" || id == "fback" || id == "t0" || id == "t1") return id;
+        if (id.size() == 2 && (id[0] == 'l' || id[0] == 'm') && id[1] >= '0' && id[1] <= '4') return id;
         if (id == "fl") return "panel";
         if (id.size() < 2 || (id[0] != 's' && id[0] != 'b' && id[0] != 'c') || !std::isdigit(static_cast<unsigned char>(id[1]))) continue;
         const std::size_t i = static_cast<std::size_t>(std::atoi(id.c_str() + 1));
@@ -1153,11 +1399,11 @@ std::string FriendsPanel::hit() const {
 
 // What was pressed, wherever it is now.
 void FriendsPanel::click(const std::string& what) {
-    if (what == "fw") return set_open(!open_, !open_);
+    if (what == "fw") return open_ ? close() : set_open(true, true);
     if (what == "fback") return back();
     if (what == "t0" || what == "t1") return next_tab(what[1] - '0' - tab_);
-    if (what == "l0" || what == "l1") {
-        if (!pages_.empty()) pages_.back().digits = what == "l1", dirty_ = true;
+    if (what.size() == 2 && (what[0] == 'l' || what[0] == 'm')) {
+        if (!pages_.empty() && pages_.back().page == Page::letters) what[0] == 'l' ? letter_tab(what[1] - '0') : chinese_way(what[1] - '0');
         return;
     }
     const auto colon = what.find(':');
@@ -1167,7 +1413,8 @@ void FriendsPanel::click(const std::string& what) {
         if (spots_[i].key != key) continue;
         choose(static_cast<int>(i), true);
         if (what[0] == 's') {
-            if (!spots_[i].hold && !spots_[i].grid) press_chosen();
+            if (spots_[i].field && device_ == Device::keys) dirty_ = true; // (a mouse's click: typed into; Enter goes on to the button)
+            else if (!spots_[i].hold && !spots_[i].grid) press_chosen();
         } else if (const std::size_t part = static_cast<std::size_t>(std::atoi(what.c_str() + 1)); part < spots_[i].parts.size()) {
             const auto f = spots_[i].parts[part];
             f(), dirty_ = true;
@@ -1192,8 +1439,13 @@ bool FriendsPanel::event(const SDL_Event& e, bool page_types, bool right_free) {
     case SDL_EVENT_KEY_UP:
         if (e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER || e.key.scancode == SDL_SCANCODE_SPACE) hold(false);
         return false;
+    case SDL_EVENT_TEXT_EDITING: // (an input method making a letter: shown in the box, not in the name yet)
+        if (!focused()) return false;
+        if (wants_text() && composing_ != e.edit.text) composing_ = e.edit.text, dirty_ = true;
+        return true;
     case SDL_EVENT_TEXT_INPUT:
         if (!focused()) return false;
+        composing_.clear();
         if (wants_text()) type(e.text.text);
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -1237,8 +1489,9 @@ bool FriendsPanel::event(const SDL_Event& e, bool page_types, bool right_free) {
         if (const auto colon = at.find(':'); colon != std::string::npos && open_ && !holding_)
             for (std::size_t i = 0; i < spots_.size(); ++i)
                 if (spots_[i].key == at.substr(colon + 1)) {
+                    if (!composing_.empty()) break; // (an input method in the middle of a letter: not taken from under it)
                     if (at[0] == 'c' && !spots_[i].empty[static_cast<std::size_t>(std::atoi(at.c_str() + 1))]) {
-                        if (const int c = std::atoi(at.c_str() + 1); c != cell_) cell_ = c, chosen_ = static_cast<int>(i), show_chosen(false);
+                        if (const int c = std::atoi(at.c_str() + 1); c != cell_) cell_ = c, show_chosen(false);
                     }
                     choose(static_cast<int>(i), true);
                     focus(true);

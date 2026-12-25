@@ -69,6 +69,8 @@ $parts = @(
     @("SpeexDSP, team voice's echo canceller (BSD)", (Join-Path (dep_dir speexdsp) "COPYING")),
     @("Moira", "third_party\moira\LICENSE"),
     @("Barlow Condensed font (SIL Open Font License)", "assets\fonts\OFL.txt"),
+    @("Noto Sans CJK font (SIL Open Font License)", "assets\fonts\NotoSansCJK-OFL.txt"),
+    @("Unicode Character Database, how characters are typed (Unicode License V3)", "assets\names\UNICODE-LICENSE.txt"),
     @("Country flags", "assets\ui\flags-LICENSE.txt"),
     @("SDL_GameControllerDB, controller layouts (zlib licence)", "assets\controllers\LICENSE.txt"))
 $text = New-Object System.Text.StringBuilder

@@ -128,6 +128,9 @@ struct CodeInput {
     int key = 0;          // the on-screen key selected: the letters, then Delete, the done key, Back
     bool arrows = false;  // (the arrows used since typing last: Enter presses the key chosen, not the done key)
     std::function<void(const std::string&)> done; // the done key (Enter, Start), the text long enough
+    // A player's name (net/names.hpp): a keyboard may type Japanese and Chinese letters too, two places each, through the
+    // system's text input (on a touch screen only the page's own keys, as before)
+    bool name = false;
 };
 
 // A page of free text (a bug report's description, a GitHub name): typed through the system's text input (any
@@ -135,6 +138,7 @@ struct CodeInput {
 // (Shift+Enter: a new line, where it may have them); Backspace deletes; Esc / B: back without it.
 struct TextInput {
     std::string text;              // so far (UTF-8)
+    std::string composing;         // what an input method is making, not in the text yet
     std::size_t max_bytes = 2000;
     bool multiline = false;
     std::string allowed;           // if not empty, only these characters (a GitHub name's)
@@ -172,6 +176,7 @@ public:
     const std::string& error() const { return error_; }
     // The friends button and its panel, shown with the menu (none: neither). Before the first open, after init.
     void set_friends(net::FriendsClient& client, FriendsHost host);
+    void change_name() { if (friends_) friends_->change_name(); } // (the account's, in the panel)
     void friends_news() { if (friends_) friends_->news(); } // (each loop: its notices with the menu closed)
     void set_footer(const std::string& text); // the small line at the bottom (version)
     // The frame rate in the top right corner, shown with the menu closed
@@ -204,6 +209,7 @@ public:
     bool capturing() const { return static_cast<bool>(capture_); }
     void open(MenuPage root);
     void close();
+    void leave(); // (the player closes it: unsaved changes asked about first)
     void push(MenuPage page); // a sub-page
     void pop();               // back a page; closes at the top
     void replace(MenuPage page); // the top page made again (its items changed), the same row selected where it can be
@@ -246,6 +252,8 @@ private:
     void text_type(const std::string& typed);
     void select_key(int k); // (a code page's on-screen key)
     bool text_input_on_ = false; // (SDL's text input started for a text page)
+    bool typed_name() const;
+    std::string composing_; // (a name page: what an input method is making)
 
     std::unique_ptr<Impl> impl_;
     std::string error_;
