@@ -3469,7 +3469,8 @@ int main(int argc, char** argv) {
                                         f << "Spikeout recovery code: " << code << "\nLogs in to your account. Never share it.\n";
                                         f.close();
                                         return f ? name : "";
-                                    }});
+                                    },
+                                    .faces = ui::make_faces(roms)});
 #endif
     if (!last_crash.empty()) shared.say("THE LAST RUN CRASHED: ESC > GAME > REPORT A PROBLEM", 12);
     // (the problem saver and the watchdog, from the start on: their counts from here; none once `shared` is gone)

@@ -79,7 +79,7 @@ div { display: block; }
 .row.sel .val { color: #1a0705; }
 .flag { width: 20dp; height: 15dp; margin-left: 8dp; border: 1dp #000000; }
 
-/* (until the pictures come from the player's ROM: a question mark for everyone) */
+/* A player's picture (made from the player's ROM, ui/faces.cpp); without them a question mark on this ground. */
 .face { box-sizing: border-box; width: 30dp; height: 34dp; line-height: 32dp; border: 1dp #000000; text-align: center; font-size: 25dp;
 	color: #ffd34a; decorator: vertical-gradient(#5a2412 #2a100a); }
 .dim .face { color: #a08a4a; decorator: vertical-gradient(#3a2620 #20120e); }
@@ -87,6 +87,13 @@ div { display: block; }
 .pt.c .face.round { border-color: #ff9a3c; }
 .face.big { width: 62dp; height: 70dp; line-height: 68dp; font-size: 48dp; }
 .face.saved { width: 96dp; height: 96dp; line-height: 90dp; border: 3dp #6a4a40; border-radius: 48dp; font-size: 60dp; margin: 0 auto 10dp auto; }
+.face.pick { width: 50dp; height: 62dp; line-height: 60dp; }
+/* (five fill the row exactly: a wider one would be squeezed and its frame thinner at the sides) */
+.fcs { display: flex; position: relative; height: 70dp; padding: 3dp 10dp; justify-content: space-between; }
+.av { position: relative; flex: 0 0 auto; width: 50dp; height: 62dp; border: 3dp #ff8a2a00; border-radius: 4dp; transition: border-color 0.15s; }
+.av.at { border-color: #ff8a2a; }
+.av .tick { position: absolute; right: -3dp; bottom: -3dp; width: 20dp; height: 20dp; border-radius: 10dp; background-color: #ff6a1f; }
+.av .tick .ic { width: 14dp; height: 14dp; margin: 3dp; image-color: #1a0705; }
 .fdot { position: absolute; right: -2dp; bottom: -1dp; width: 11dp; height: 11dp; border-radius: 5.5dp; background-color: #8a7a74; }
 .fdot.on { background-color: #5fd35f; }
 .mine { position: relative; width: 32dp; height: 32dp; }

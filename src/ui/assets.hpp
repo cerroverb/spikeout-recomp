@@ -15,6 +15,7 @@ struct Asset {
 
 namespace assets {
 extern const Asset menu_rml, menu_rcss;
+extern Asset faces_bmp; // (not in the program: the players' pictures made from the player's ROM, ui/faces.hpp; menu.cpp)
 extern const Asset font_medium, font_semibold, font_bold_italic; // Barlow Condensed (SIL OFL)
 // Every country's flag (the network seat list) and its RmlUi sprite sheet ("flag-au" and so on), as vf3-recomp has
 // them (its tools/flags/make_flags.py: flag-icons by Panayiotis Lipiridis, MIT, assets/ui/flags-LICENSE.txt)

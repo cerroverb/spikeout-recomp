@@ -50,8 +50,15 @@ std::string upper(std::string s) {
 }
 
 std::string icon(const std::string& name, const char* cls = "") { return "<img class=\"ic" + std::string(cls) + "\" sprite=\"icon-" + name + "\"/>"; }
-// (the pictures come from the player's own ROM later: a question mark until then)
-std::string face(int, const char* cls = "") { return "<div class=\"face" + std::string(cls) + "\">?</div>"; }
+bool have_faces = false; // (else a question mark drawn by the menu, for everyone)
+
+// A player's picture; one this version doesn't know (a later version's) is the question mark. `off`: grey.
+std::string face(int pic, const std::string& cls = "", bool off = false) {
+    if (!have_faces) return "<div class=\"face " + cls + "\">?</div>";
+    const std::string shape = cls == "round" ? "-round" : cls == "saved" ? "-large" : "";
+    return "<div class=\"face " + cls + "\" style=\"decorator: image(face-" + std::to_string(pic > 0 && pic < kFaces ? pic : 0) + shape + (off && shape != "-large" ? "-off" : "") +
+           " cover);\"></div>";
+}
 
 std::string label(const std::string& name, const std::string& detail = {}, const std::string& tag = {}) {
     return "<div class=\"label\"><div class=\"nm\">" + escape(name) + (tag.empty() ? "" : "<span class=\"tg\"> &nbsp;" + escape(tag) + "</span>") +
@@ -117,11 +124,13 @@ std::string last_seen_text(int64_t s) {
 
 bool FriendsPanel::init(Rml::Context* context, SDL_Window* window, const std::set<std::string>& flags) {
     ctx_ = context, window_ = window, flags_ = &flags;
+    assets::faces_bmp = {host_.faces.bmp.data(), host_.faces.bmp.size()};
     std::string page(assets::friends_rml.text());
     if (const auto head = page.find("</head>"); head != std::string::npos)
         page.insert(head, "<style>" + std::string(assets::friends_rcss.text()) + std::string(assets::icons_rcss.text()) +
-                              std::string(assets::flags_rcss.text()) + "</style>");
+                              std::string(assets::flags_rcss.text()) + host_.faces.rcss + "</style>");
     doc_ = ctx_->LoadDocumentFromMemory(page);
+    have_faces = !host_.faces.bmp.empty();
     if (doc_) doc_->SetClass("gone", true);
     return doc_ != nullptr;
 }
@@ -237,7 +246,7 @@ void FriendsPanel::words(const std::string& text, bool bad) {
 }
 
 void FriendsPanel::who(const std::string& name, int pic, const std::vector<std::string>& lines, const std::string& country) {
-    rml_ += "<div class=\"who\">" + face(pic, " big") + "<div class=\"t\"><div class=\"n\"><span id=\"whon\">" + (name.empty() ? "&nbsp;" : escape(name)) + "</span>" +
+    rml_ += "<div class=\"who\">" + face(pic, "big") + "<div class=\"t\"><div class=\"n\"><span id=\"whon\">" + (name.empty() ? "&nbsp;" : escape(name)) + "</span>" +
             (flags_->count(country) ? "<img class=\"flag\" sprite=\"flag-" + country + "\"/>" : std::string()) + "</div>";
     for (const std::string& l : lines) rml_ += "<div class=\"d\">" + escape(l) + "</div>";
     rml_ += "</div></div>";
@@ -291,6 +300,22 @@ void FriendsPanel::grid(const std::vector<std::string>& cells, std::function<voi
                 (*pic ? icon(pic) : "") + "<span>" + escape(text) + "</span></div>";
     }
     rml_ += "</div>";
+}
+
+// The pictures to choose from, five a row, the chosen one ticked: moving only highlights, a press chooses.
+void FriendsPanel::pictures(int chosen) {
+    for (int first = 0; first < kFaces; first += 5) {
+        const std::size_t i = spot("faces" + std::to_string(first), {});
+        spots_[i].grid = true;
+        rml_ += "<div class=\"fcs\" id=\"s" + std::to_string(i) + "\">";
+        for (int n = first; n < std::min(first + 5, kFaces); ++n) {
+            spots_[i].empty.push_back(false);
+            spots_[i].parts.push_back([this, n] { pages_.back().pic = n; });
+            rml_ += "<div class=\"av" + std::string(n == chosen ? " c" : "") + "\" id=\"c" + std::to_string(i) + "_" + std::to_string(n - first) + "\">" + face(n, "pick") +
+                    (n == chosen ? "<div class=\"tick\">" + icon("check") + "</div>" : "") + "</div>";
+        }
+        rml_ += "</div>";
+    }
 }
 
 // The letters of a code to pick (a controller, a mouse); on a touch screen the system's own keyboard types it.
@@ -351,7 +376,7 @@ void FriendsPanel::tab_friends(const net::FriendsClient::View& v) {
             // (a nickname with their own name after it; two alike with none: the end of their friend codes)
             const bool twin = f->nick.empty() && std::any_of(l.friends.begin(), l.friends.end(), [&](const auto& o) { return &o != f && o.nick.empty() && o.name == f->name; });
             const std::string detail = group ? playing_text(*f) : !online && f->online ? "" : f->seen_known ? last_seen_text(since(f->seen)) : "Offline";
-            row("f " + f->id, group ? "" : "dim", face(f->pic) + label(f->shown(), detail, !f->nick.empty() ? f->name : twin ? f->tail : ""),
+            row("f " + f->id, group ? "" : "dim", face(f->pic, "", !group) + label(f->shown(), detail, !f->nick.empty() ? f->name : twin ? f->tail : ""),
                 [this, id = f->id] { go({.page = Page::friend_, .id = id}); });
         }
     }
@@ -363,8 +388,8 @@ void FriendsPanel::tab_me(const net::FriendsClient::View& v) {
     if (!v.known) return tab_friends(v);
     who(me.name, me.pic, {v.state != State::online ? "No connection" : me.online ? "Online" : "Shown as offline"}, me.show_country ? me.country : "");
     if (me.renamed) words("Your name was taken away. Please choose another.", true);
-    act("face", "Name", [this] {
-        At at{.page = Page::rename};
+    act("face", "Name and picture", [this] {
+        At at{.page = Page::rename, .pic = view_.list.me.pic};
         at.text = view_.list.me.renamed ? "" : view_.list.me.name;
         go(at);
     }, "Change");
@@ -399,7 +424,7 @@ void FriendsPanel::no_account(const net::FriendsClient::View& v) {
         quiet_button("I have an account", log_in);
     } else if (v.saved.size() == 1) {
         const auto& s = v.saved.front();
-        rml_ += "<div style=\"height: 34dp;\"></div>" + face(s.pic, " saved") + "<div class=\"wt\" style=\"text-align: center;\">" + escape(s.name) +
+        rml_ += "<div style=\"height: 34dp;\"></div>" + face(s.pic, "saved") + "<div class=\"wt\" style=\"text-align: center;\">" + escape(s.name) +
                 "</div><div class=\"pn\" style=\"text-align: center;\">You are logged out. Friends see you as offline.</div>";
         main_button("", "Log back in", [this, id = s.id] { client_.back(id); });
         quiet_button("Use another account", [this] { go({.page = Page::code_in, .name = "saved"}); });
@@ -582,10 +607,10 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
     case Page::create:
     case Page::rename: {
         const bool create = at.page == Page::create;
-        who(at.text, me.pic, {"This is how friends see you"}, !create && me.show_country ? me.country : "");
+        who(at.text, at.pic, {"This is how friends see you"}, !create && me.show_country ? me.country : "");
         field("Your name", at.text, "Type a name");
         if (!at.bad.empty()) words(at.bad, true);
-        else words(create ? "Pictures come later." : "Friends see it at once.");
+        if (have_faces) section("Your picture"), pictures(at.pic);
         main_button("", create ? "Create account" : "Save", [this] { send_name(); });
         break;
     }
@@ -644,18 +669,19 @@ void FriendsPanel::header() {
     const auto s = view_.state;
     const bool tabs = pages_.empty() && s != State::no_account && s != State::resting && s != State::turned_off;
     static const std::string kTitles[] = {"", "Nickname", "Report player", "", "Account", "Recovery code", "Recovery code", "Recovery code", "Add friend", "Friend code",
-                                          "Add friend", "Request sent", "Other devices", "Remove account", "Delete account", "Blocked players", "Name", "Create account",
+                                          "Add friend", "Request sent", "Other devices", "Remove account", "Delete account", "Blocked players", "Name and picture", "Create account",
                                           "Account ready", "Name"};
     const bool made = !pages_.empty() && pages_.back().page == Page::made;
     std::string id = tabs ? "tabs" : pages_.empty() ? "none" : "page" + std::to_string(static_cast<int>(pages_.back().page));
-    id += std::to_string(static_cast<int>(device_));
+    const bool shown = view_.state == State::online && view_.list.me.online;
+    id += std::to_string(static_cast<int>(device_)) + (tabs ? "f" + std::to_string(view_.list.me.pic) + (shown ? "+" : "-") : "");
     if (id != head_id_) {
         head_id_ = id;
         const bool pad = device_ == Device::pad;
         std::string r;
         if (tabs)
             r = "<div class=\"kc" + std::string(pad ? " two" : "") + "\">" + (pad ? "LB" : "Q") + "</div><div class=\"pt\" id=\"t0\">" + icon("people") +
-                "</div><div class=\"pt\" id=\"t1\"><div class=\"mine\">" + face(0, " round") + "<div class=\"fdot\" id=\"fdot\"></div></div></div><div class=\"kc" +
+                "</div><div class=\"pt\" id=\"t1\"><div class=\"mine\">" + face(view_.list.me.pic, "round", !shown) + "<div class=\"fdot\" id=\"fdot\"></div></div></div><div class=\"kc" +
                 (pad ? " two" : "") + "\">" + (pad ? "RB" : "E") + "</div><div id=\"fbar\"></div>";
         else if (pages_.empty() || made)
             r = "<div class=\"tt alone\">" + std::string(made ? "Account ready" : "Friends") + "</div>";
@@ -883,7 +909,7 @@ void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
         else if (on(Page::blocked)) top->players = a.players;
     } else if (a.to == "unblock" && on(Page::blocked)) client_.blocked();
     else if (a.to == "nick") host_.say("NICKNAME SAVED"), on(Page::nick) ? back() : void();
-    else if (a.to == "set" && on(Page::rename)) host_.say("NAME SAVED"), back();
+    else if (a.to == "set" && on(Page::rename)) host_.say("SAVED"), back();
     else if (a.to == "report") {
         const bool block = top && top->on;
         host_.say(block ? "REPORT SENT, PLAYER BLOCKED" : "REPORT SENT");
@@ -896,9 +922,12 @@ void FriendsPanel::send_name() {
     at.text = clean_friend_name(at.text, true), dirty_ = true;
     if (at.text.empty()) return host_.say("TYPE A NAME FIRST"), choose(0);
     at.bad.clear();
-    if (at.page == Page::create) return busy_ = "create", client_.create(at.text, 0);
+    if (at.page == Page::create) return busy_ = "create", client_.create(at.text, at.pic);
     net::Json j = net::Json::object();
-    j.set("name", at.text);
+    const bool name = at.text != view_.list.me.name, pic = at.pic != view_.list.me.pic;
+    if (!name && !pic) return back();
+    if (name) j.set("name", at.text);
+    if (pic) j.set("pic", at.pic);
     busy_ = "set", client_.set(std::move(j));
 }
 

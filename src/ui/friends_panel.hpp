@@ -6,6 +6,7 @@
 #pragma once
 
 #include "net/friends.hpp"
+#include "ui/faces.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -30,6 +31,7 @@ struct FriendsHost {
     std::function<void(const std::string&)> say;                      // a notice at the bottom, a few seconds
     std::function<std::string()> player_name;                         // for a new account ("" if the player never chose one)
     std::function<std::string(const std::string& code)> save_code;    // the recovery code in a file: its name ("" if it can't)
+    Faces faces{};                                                    // the players' pictures (none: a question mark for all)
 };
 
 // A name as the lobby takes it (lobby/src/names.js): capitals, 12 at most, only the letters it may have. (Latin only until
@@ -111,6 +113,7 @@ private:
     void slots(const std::string& text, int groups, bool bad);
     void grid(const std::vector<std::string>& cells, std::function<void(const std::string&)> pick, const char* cls = "");
     void code_keys();
+    void pictures(int chosen);
     void main_button(const char* icon, const std::string& label, std::function<void()> press, bool hold = false);
     void quiet_button(const std::string& label, std::function<void()> press);
 

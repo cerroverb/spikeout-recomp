@@ -81,6 +81,18 @@ the lobby client, nor in a test run without SPIKEOUT_TEST_LOBBY: the menu is the
   screen the system's keyboard types both.
 - **Icons**: `assets/ui/icons.png`, drawn by `tools/make-friends-icons.mjs`, our own.
 
+### The pictures
+
+A player's picture is a number, 0 to 34; only that goes to the lobby. The pictures are made at start from the player's own ROM
+set (`src/ui/faces.*`, about 0.15 s, before the game runs), and nothing made from it is in the program or kept in a file.
+
+- 31 are the game's own small 2D pictures (the numbered ones: tables in the program ROM, packed tiles in the banked ROM).
+- The four fighters have no drawing from the front: their 3D heads and shoulders are drawn, with the textures' own colours and no
+  light, as small as the enemies' faces. The code only knows where things are: the models' nodes and textures in the banked ROM
+  (stored as they are), the models in VROM.
+- The numbers' order is what friends' games show: only add after the last. A number a version doesn't know shows as the "?".
+- A ROM set without them where the game has them: the menu's own "?" for everyone, and no pictures to choose.
+
 A name the lobby refused in a room (`name_ok: false`): the window says "PLEASE CHOOSE ANOTHER PLAYER NAME".
 
 ## The owner's
