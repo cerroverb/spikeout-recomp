@@ -35,6 +35,15 @@ public:
     // lobby unless a test gives its own.
     // `kind`: "direct" for direct connect's rooms (docs/direct-connect.md), their own list; "" network play's.
     void connect(const std::string& build, const std::string& name, const std::string& url = kLobbyUrl, const std::string& kind = "");
+    // The same for another of the lobby's connections (the friends', net/friends.hpp): `first` sent once connected.
+    // `poll` (ms): how often what is queued is sent.
+    void open(const std::string& url, const std::string& first, int poll);
+    // Why the lobby refused the connection, when it did: its X-Friends header ("rest", "off") and Retry-After (s).
+    struct Refused {
+        std::string said;
+        int retry_after = 0;
+    };
+    Refused refused() const;
     bool connected() const { return connected_; }
     bool failed() const { return failed_; }
     std::string error() const;
@@ -51,7 +60,7 @@ public:
     std::optional<Json> wait_for(const std::string& t, int ms);
 
 private:
-    void run(std::string url, std::string hello);
+    void run(std::string url, std::string hello, int poll);
 
     std::thread thread_;
     std::atomic<bool> stop_{false}, connected_{false}, failed_{false};
@@ -61,6 +70,7 @@ private:
     std::deque<std::string> out_;
     std::deque<Json> in_;
     std::string error_;
+    Refused refused_;
 };
 
 } // namespace net

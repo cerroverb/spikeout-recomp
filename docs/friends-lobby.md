@@ -1,7 +1,8 @@
-# The friends list: the lobby's part
+# The friends list: the lobby's part and the game's client
 
-Step A of the friends list. The lobby keeps accounts, friends and who is online; the game's side (the client, the panel in
-the menu) is not written yet. Code: `lobby/src/friends.js` (its messages are listed at the top), `lobby/src/names.js`.
+The lobby keeps accounts, friends and who is online (step A); the game has the connection to it (step B). The panel in the
+menu is not written yet, so no player can make an account. Code: `lobby/src/friends.js` (its messages are listed at the
+top), `lobby/src/names.js`, `src/net/friends.*`, `tools/friendstool.cpp`.
 
 A Durable Object of its own, `Friends`, beside the rooms' `Lobby`: its own database, connections (`/v1/friends`) and daily
 limit. A fault or a full day there never stops anyone hosting or joining. Games themselves never touch it.
@@ -46,6 +47,23 @@ everyone is told until when (midnight UTC) and the rooms go on.
 A connection must be closed on the lobby's side too when a player leaves: without it, waking after 360 players had come and
 gone took 6 s in wrangler dev, 10 ms with it.
 
+## The game's client
+
+`net::FriendsClient`: its own threads; the game only looks and asks, and waits for nothing. Beside the build's lobby address
+(`/v1/friends`), or beside SPIKEOUT_TEST_LOBBY.
+
+- **No account, no connection.** With one, connected from the program's start to its end.
+- **The key:** `account.dat` in the data folder, written before it is used, so an account made whose answer was lost is found
+  again. Never in settings.ini, the log or a problem report. Whoever has the file has the account. Logged out from elsewhere,
+  it is set aside as `account.dat.old`.
+- **No connection:** again after 5 to 60 s (any moment in it, so players don't all come at once), twice as long each time,
+  15 minutes at most; at once when the player asks. The list stays as it was. A connection silent for 75 s is dead.
+- **The day's limit, or turned off:** again when the lobby says, up to 10 minutes later.
+- **What is played** (`doing`): the window tells it once a second at most, only when it changes: alone with the stage, in a
+  room, in an arcade link; nothing at the title, in the demo or while watching. Told again after each connection.
+
+`friendstool KEY_FILE` drives it by typed commands, in place of the menu.
+
 ## The owner's
 
 With the ADMIN_TOKEN, under `/v1/admin/friends`: today's use; `?off=1` turns the friends off for everyone (`off=0` on again);
@@ -53,6 +71,8 @@ With the ADMIN_TOKEN, under `/v1/admin/friends`: today's use; `?off=1` turns the
 
 ## Tests
 
-`npm test` in `lobby/` (all on this machine): `friends.test.js`, `friends-limit.test.js`, `names.test.js`, and the rooms' own.
+`npm test` in `lobby/` (all on this machine): `friends.test.js`, `friends-limit.test.js`, `names.test.js`,
+`friends-client.test.js` (the game's client against this lobby, once friendstool is built), and the rooms' own. In the
+game's tests: `tests/test_friends.cpp` (the list as the messages make it).
 Not tried: the real Cloudflare (nothing deployed), a real sleep of its object, thousands connected at once.
 Not written: logging in with Discord (step F), invites, joining and watching a friend's game.

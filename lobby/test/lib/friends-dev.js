@@ -6,10 +6,11 @@ import { join } from "node:path";
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function lobby(port, inspector, vars) {
+// (persist: a folder, for a lobby stopped and started again with what it kept)
+export async function lobby(port, inspector, vars, persist = join(tmpdir(), `spikeout-friends-test-${port}-${Date.now()}`)) {
 	const all = { ADMIN_TOKEN: "test-admin", FRIENDS_TEST: "1", ...vars };
 	const dev = spawn("npx", ["wrangler", "dev", "--port", String(port), "--inspector-port", String(inspector), "--ip", "127.0.0.1", ...Object.entries(all).flatMap(([k, v]) => ["--var", `${k}:${v}`]),
-		"--persist-to", join(tmpdir(), `spikeout-friends-test-${port}-${Date.now()}`)], { cwd: new URL("../..", import.meta.url), shell: true, stdio: ["ignore", "pipe", "pipe"] });
+		"--persist-to", persist], { cwd: new URL("../..", import.meta.url), shell: true, stdio: ["ignore", "pipe", "pipe"] });
 	let said = "";
 	await new Promise((resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error("wrangler dev didn't start: " + said)), 60000);
@@ -18,10 +19,11 @@ export async function lobby(port, inspector, vars) {
 	});
 	const admin = async (path, method = "GET") => (await fetch(`http://127.0.0.1:${port}/v1/admin/friends${path}`, { method, headers: { Authorization: "Bearer test-admin" } })).json();
 	return {
-		admin, port, said: () => said,
+		admin, port, persist, said: () => said,
 		tables: async () => (await admin("")).tables,
 		device: (key, address) => device(port, key, address),
 		stop: () => (process.platform === "win32" ? spawn("taskkill", ["/pid", String(dev.pid), "/T", "/F"]) : dev.kill()),
+		gone: () => (dev.exitCode !== null || dev.signalCode ? null : new Promise((r) => dev.once("exit", r))),
 	};
 }
 

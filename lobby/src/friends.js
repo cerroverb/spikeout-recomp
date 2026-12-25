@@ -431,8 +431,9 @@ export class Friends extends DurableObject {
 			const away = !this.devices.has(one); // (told at its next start)
 			this.q(`INSERT OR REPLACE INTO friends (account, friend, since, fresh) VALUES (?, ?, ?, ?)`, one, other, now, Number(away));
 			if (away) continue;
-			this.tellAll(one, { t: "nosent", id: other }), this.tellAll(one, { t: "norequest", id: other });
+			// (the friend first: the game tells the one whose request was waiting, and still has it then)
 			this.tellAll(one, { t: "friend", ...this.shown(this.account(other)), nick: "", since: now, fresh: true });
+			this.tellAll(one, { t: "nosent", id: other }), this.tellAll(one, { t: "norequest", id: other });
 		}
 	}
 	unfriend(id, other) {

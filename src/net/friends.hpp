@@ -1,0 +1,188 @@
+// The friends list's client (docs/friends-lobby.md; the lobby's part and its messages: lobby/src/friends.js): this
+// device's account, its friends, requests both ways, who is online. One connection of its own, on threads of its own,
+// open for as long as the program runs, and only once there is an account: without one nothing is ever sent.
+//
+// The game's thread only looks (view, next_answer, next_notice) and asks (the actions): none of it waits.
+#pragma once
+
+#include "net/json.hpp"
+#include "net/lobby.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace net {
+
+// ---- What the lobby has said so far (no network in here: tests/test_friends.cpp) ----
+
+struct FriendsList {
+    using Clock = std::chrono::steady_clock;
+
+    struct Me {
+        std::string id, name, code, country; // (code: the friend code, 8 letters)
+        int pic = 0, devices = 0;
+        bool show_country = true, online = true, join = true; // (the switches)
+        bool recovery = false, discord = false;               // (ways back in there are)
+        bool renamed = false;                                 // (the name put back to PLAYER by the owner)
+    };
+    struct Friend {
+        std::string id, name, nick, tail, country, kind; // (kind: "", "alone", "room" or "direct"; tail: of the friend code)
+        int pic = 0, stage = 0;
+        bool online = false, join = false;
+        bool seen_known = false;
+        Clock::time_point seen{}; // (last seen, when not online)
+        const std::string& shown() const { return nick.empty() ? name : nick; }
+    };
+    struct Request { // (one waiting, to this player or by it)
+        std::string id, name;
+        int pic = 0;
+        Clock::time_point at{};
+    };
+    struct Notice {
+        enum class Kind { new_friend, request } kind; // (a request of ours accepted; one come to us)
+        std::string id, name;
+    };
+
+    Me me;
+    std::vector<Friend> friends;
+    std::vector<Request> requests, sent;
+
+    // One message taken in. True: something shown has changed.
+    bool apply(const Json& m, Clock::time_point now, std::vector<Notice>& notices);
+};
+
+// ---- The connection ----
+
+class FriendsClient {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    enum class State {
+        no_account, // (nothing connected; create or enter)
+        connecting,
+        online,
+        waiting,    // no connection: tried again by itself (View::again)
+        resting,    // the lobby's day is full: again at View::again
+        turned_off, // by the owner; asked again now and then
+    };
+    struct View {
+        State state = State::no_account;
+        std::string logged_out; // why there is no account now: "deleted", "others" or "key" (removed elsewhere), else ""
+        Clock::time_point again{};
+        bool known = false; // the list has been told once (kept while not connected)
+        FriendsList list;
+        uint64_t version = 0; // (another with each change)
+    };
+    // An action's end: `to` its name ("create", "ask" ...), why "" if done, else the lobby's word (friends.js) or
+    // "connection". wait: seconds, with why "wait".
+    struct Answer {
+        std::string to{}, why{};
+        int wait = 0;
+        std::string code{}, name{}; // (found: whose code it is; recovery: the new recovery code)
+        int pic = 0;
+        std::vector<FriendsList::Request> players{}; // (blocked)
+    };
+
+    struct Options {
+        std::string key_file{}; // (UTF-8; account.dat in the data folder)
+        std::string url{};      // (empty: beside the build's lobby, or beside SPIKEOUT_TEST_LOBBY)
+        double wait_scale = 1; // (tests: the waits between tries shorter)
+    };
+    explicit FriendsClient(Options options);
+    ~FriendsClient();
+    static bool available() { return LobbyClient::available(); }
+
+    View view() const;
+    uint64_t version() const { return version_; } // (view()'s, without the copy)
+    std::optional<Answer> next_answer();
+    std::optional<FriendsList::Notice> next_notice();
+
+    // Getting an account, or back into one. One at a time; answered as the others.
+    void create(const std::string& name, int pic);
+    void enter(const std::string& recovery_code);
+    // Tried at once if it was waiting for a connection (the panel opened). Never while the lobby rests.
+    void try_now();
+
+    void find(const std::string& code) { act("find", "code", code); }
+    void ask(const std::string& code) { act("ask", "code", code); }
+    void accept(const std::string& id) { act("accept", "id", id); }
+    void decline(const std::string& id) { act("decline", "id", id); }
+    void cancel(const std::string& id) { act("cancel", "id", id); }
+    void remove(const std::string& id) { act("remove", "id", id); }
+    void block(const std::string& id) { act("block", "id", id); }
+    void unblock(const std::string& id) { act("unblock", "id", id); }
+    void blocked() { act("blocked"); }
+    void nick(const std::string& id, const std::string& name);
+    void report(const std::string& id, int why, bool block);
+    // name, pic, show_country, online, join: any of them
+    void set(Json changes) { act("set", std::move(changes)); }
+    void recovery() { act("recovery"); }
+    void log_out_others() { act("others"); }
+    void forget_device() { act("forget"); }
+    void delete_account() { act("delete"); }
+    // What this device plays: kept, and told again after each connection. Not answered.
+    void doing(const std::string& kind, int stage);
+
+private:
+    // The key file: the device's key, and whether its account is only on the way (the answer not come yet).
+    struct Key {
+        std::string hex, pending; // (pending: "", "create" or "enter")
+    };
+    struct Asked {
+        std::string to;
+        Clock::time_point at;
+    };
+    struct Entry { // (create or enter, waiting for its answer)
+        std::string kind, name, code;
+        int pic = 0;
+    };
+
+    void act(const std::string& what, Json m = Json::object());
+    void act(const std::string& what, const std::string& field, const std::string& value);
+    void send_doing();                      // (locked)
+    void answer(Answer a);                  // (locked)
+    void changed(State s);                  // (locked)
+    void give_up_asked();                   // (locked)
+    void log_out(const std::string& why, bool keep); // (locked)
+
+    void run();
+    // One connection from its start to its end; the wait before the next.
+    std::chrono::duration<double> connection();
+    bool message(const Json& m);
+    std::chrono::duration<double> pause(double from, double to);
+
+    Key read_key() const;
+    bool write_key(const Key& k);
+    bool new_key(const std::string& pending);
+    void drop_key(bool keep);
+
+    const Options options_;
+    mutable std::mutex lock_;
+    std::condition_variable wake_;
+    bool stop_ = false, hurry_ = false; // (locked)
+    std::atomic<uint64_t> version_{1};
+    View view_;
+    Key key_;
+    std::optional<Entry> entry_;
+    std::shared_ptr<LobbyClient> link_;
+    std::vector<Asked> asked_;
+    std::deque<Answer> answers_;
+    std::deque<FriendsList::Notice> notices_;
+    std::string kind_;
+    int stage_ = 0;
+    int failures_ = 0; // (the thread's own)
+    bool made_before_ = false; // (the key being entered with had an account already)
+    std::thread thread_;
+};
+
+} // namespace net

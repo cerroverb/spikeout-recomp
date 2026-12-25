@@ -1,21 +1,11 @@
 #include "net/voice_link.hpp"
 
+#include "net/random.hpp"
+
 #include <monocypher.h>
 
 #include <algorithm>
 #include <cstring>
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <bcrypt.h>
-#elif defined(__APPLE__)
-#include <stdlib.h>
-#else
-#include <sys/random.h>
-#endif
 
 namespace net {
 namespace {
@@ -24,22 +14,6 @@ constexpr uint8_t kVersion = 1;
 constexpr uint8_t kHello = 1, kFrame = 2;
 constexpr std::size_t kTag = 16;
 constexpr std::size_t kFrameHead = 1 + 4; // kind, number
-
-bool random_bytes(uint8_t* out, std::size_t n) {
-#ifdef _WIN32
-    return BCryptGenRandom(nullptr, out, static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
-#elif defined(__APPLE__)
-    arc4random_buf(out, n);
-    return true;
-#else
-    while (n) {
-        const ssize_t got = getrandom(out, n, 0);
-        if (got <= 0) return false;
-        out += got, n -= static_cast<std::size_t>(got);
-    }
-    return true;
-#endif
-}
 
 void put32(uint8_t* p, uint32_t v) {
     for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i));

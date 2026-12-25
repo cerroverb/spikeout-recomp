@@ -110,6 +110,7 @@
 #include "room_rejoin.hpp" // (back to the room after losing everyone in it at once: issue 52)
 #include "direct_link.hpp"
 #include "net/compress.hpp"
+#include "net/friends.hpp"
 #include "net/install.hpp"
 #include "net/update.hpp"
 #include "one_board.hpp"
@@ -1467,9 +1468,10 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
         // (each board's state: every 300 frames with detailed logging; in network play every minute anyway (the owner,
         // 2026-11-12: a report's log should say what each board was doing without detailed logging: one board's and a
         // spectator's above all)
-        // (the game's stage, for the room's listing: the shown board's, once a second)
+        // (the game's stage, for the room's listing and the player's friends: the shown board's, once a second)
+        if (index == shown && timing.frames() % 60 == 0) shared.room_stage = stage_of(bus);
         if (networked && index == shown && timing.frames() % 60 == 0) {
-            shared.room_stage = stage_of(bus), shared.room_area = area_of(bus);
+            shared.room_area = area_of(bus);
             if (const uint8_t a = shared.room_area.load(); a > 0 && a <= 128) shared.areas_seen[(a - 1) / 64] |= 1ull << ((a - 1) % 64);
             if (bus.read8(0x10400A) == 7 && bus.read8(0x10402C) < 32) shared.stage_ids_seen |= 1u << bus.read8(0x10402C);
         }
@@ -3143,6 +3145,13 @@ int main(int argc, char** argv) {
     net::UpdateCheck update_check;
     std::optional<net::Release> newer_version;
     bool update_told = false;
+    // The friends list's connection (src/net/friends.hpp; docs/friends-lobby.md): on its own threads, only once this
+    // device has an account (account.dat in the data folder), else nothing is ever sent. No panel in the menu yet: the
+    // log says how it goes (never a name or a code).
+    std::unique_ptr<net::FriendsClient> friends;
+    auto friends_state = net::FriendsClient::State::no_account;
+    uint64_t friends_version = 0;
+    std::pair<std::string, int> friends_doing;
     // Installing it from the menu (src/net/install.hpp; docs/updating.md): downloaded and checked on a thread, then
     // the game closed and started again as it (or, Game > Go back, as the version before). SPIKEOUT_UPDATE_INSTALL=0:
     // never offered (tests).
@@ -3176,6 +3185,8 @@ int main(int argc, char** argv) {
     if (cli_sound >= 0) settings.sound_volume = cli_sound;
     if (cli_music >= 0) settings.music_volume = cli_music;
     const bool test_run = max_frames != 0; // (writes no settings)
+    if (net::FriendsClient::available() && (!test_run || std::getenv("SPIKEOUT_TEST_LOBBY")))
+        friends = std::make_unique<net::FriendsClient>(net::FriendsClient::Options{.key_file = tools::data_folder() + "account.dat"});
     const bool report_test = std::getenv("SPIKEOUT_TEST_REPORTS") != nullptr; // (tests: reports sent in a --frames run too)
 
     start_step("making the window");
@@ -8013,6 +8024,21 @@ int main(int argc, char** argv) {
             }
         }
         lap("the room, the lobby");
+        if (friends) { // (asked only for what changed: the connection's thread is never waited for)
+            // (what the friends see: nothing at the title or in the demo, nor while watching a room)
+            const int stage = shared.room_stage.load();
+            std::pair<std::string, int> doing{direct_running ? "direct" : netgame && netgame->running ? shared.spectating ? "" : "room" : stage ? "alone" : "", stage};
+            if (doing.first.empty()) doing.second = 0;
+            if (doing != friends_doing) friends_doing = doing, friends->doing(doing.first, doing.second);
+            if (const uint64_t v = friends->version(); v != friends_version) {
+                friends_version = v;
+                if (const auto seen = friends->view(); seen.state != friends_state) {
+                    static constexpr const char* kSaid[] = {"no account", "connecting", "online", "no connection", "resting until tomorrow", "turned off"};
+                    friends_state = seen.state;
+                    std::printf("friends: %s (%zu friends)\n", kSaid[static_cast<int>(seen.state)], seen.list.friends.size());
+                }
+            }
+        }
 #ifdef SPIKEOUT_GPU
         // The log (player reports): each other player's link as it is first known or changes (on this network, direct
         // over the internet, or through the relay; the round trip), and a line a minute: each seat's link, round trip
@@ -8925,6 +8951,7 @@ int main(int argc, char** argv) {
     if (!shared.spectating) keep_seat(); // (a network game: only this player's board is ours to keep; a spectator's: none)
     if (!test_run && !shared.netplay) save_nvram(data_folder, shared, boards); // (a network game's boards aren't ours to keep)
     netgame.reset();
+    friends.reset(); // (told gone at once, not after the lobby's wait)
     browser.reset();
     direct_browser.reset(); // (the arcade link rooms' list: as network play's, open until the window closes)
     sound.reset();

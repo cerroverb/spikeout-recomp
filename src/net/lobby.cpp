@@ -1,6 +1,7 @@
 #include "net/lobby.hpp"
 #include "net/ca_file.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -78,7 +79,17 @@ void LobbyClient::connect(const std::string& build, const std::string& name, con
     const char* test = std::getenv("SPIKEOUT_TEST_LOBBY");
     hello.set("t", "hello"), hello.set("build", build), hello.set("name", name), hello.set("version", SPIKEOUT_VERSION);
     if (!kind.empty()) hello.set("kind", kind);
-    thread_ = std::thread([this, url = test && *test ? std::string(test) : url, h = hello.dump()] { run(url, h); });
+    open(test && *test ? test : url, hello.dump(), 20);
+}
+
+void LobbyClient::open(const std::string& url, const std::string& first, int poll) {
+    if (thread_.joinable()) return;
+    thread_ = std::thread([this, url, first, poll] { run(url, first, poll); });
+}
+
+LobbyClient::Refused LobbyClient::refused() const {
+    std::lock_guard guard(lock_);
+    return refused_;
 }
 
 void LobbyClient::send(const Json& message) {
@@ -117,7 +128,7 @@ std::optional<Json> LobbyClient::wait_for(const std::string& t, int ms) {
     }
 }
 
-void LobbyClient::run(std::string url, std::string hello) {
+void LobbyClient::run(std::string url, std::string hello, int poll) {
     auto fail = [this](const std::string& why) {
         {
             std::lock_guard guard(lock_);
@@ -140,6 +151,14 @@ void LobbyClient::run(std::string url, std::string hello) {
     curl_easy_setopt(c, CURLOPT_XFERINFODATA, &stop_);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "spikeout-recomp");
     if (const CURLcode r = curl_easy_perform(c); r != CURLE_OK) {
+        Refused why;
+        curl_off_t wait = 0;
+        if (curl_easy_getinfo(c, CURLINFO_RETRY_AFTER, &wait) == CURLE_OK) why.retry_after = static_cast<int>(std::min<curl_off_t>(wait, 86400));
+        if (curl_header* h = nullptr; curl_easy_header(c, "X-Friends", 0, CURLH_HEADER, -1, &h) == CURLHE_OK) why.said = h->value;
+        {
+            std::lock_guard guard(lock_);
+            refused_ = std::move(why);
+        }
         curl_easy_cleanup(c);
         return fail(std::string("the lobby: ") + curl_easy_strerror(r));
     }
@@ -204,7 +223,7 @@ void LobbyClient::run(std::string url, std::string hello) {
             }
             frame.clear();
         }
-        wait_readable(socket, 20);
+        wait_readable(socket, poll);
     }
     std::size_t ignored = 0;
     curl_ws_send(c, "", 0, &ignored, 0, CURLWS_CLOSE);

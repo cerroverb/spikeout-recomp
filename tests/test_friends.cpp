@@ -1,0 +1,119 @@
+// The friends list as the lobby's messages make it (src/net/friends.hpp, FriendsList). The connection itself is tested
+// against the lobby's own code (lobby/test/friends-client.test.js).
+#include "net/friends.hpp"
+#include "test.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+
+using net::FriendsClient;
+using net::FriendsList;
+using namespace std::chrono_literals;
+
+namespace {
+
+struct Fed {
+    FriendsList list;
+    std::vector<FriendsList::Notice> notices;
+    FriendsList::Clock::time_point now = FriendsList::Clock::now();
+    bool operator()(const char* text) {
+        const auto j = net::Json::parse(text);
+        CHECK(j.has_value());
+        return j && list.apply(*j, now, notices);
+    }
+};
+
+constexpr const char* kState =
+    R"({"t":"state","ping":30,"me":{"id":"ME","name":"ANN","pic":3,"code":"ABCDEFGH","country":"GB","show_country":true,"online":true,"join":false,"devices":2,"recovery":true},)"
+    R"("friends":[{"id":"B","name":"BO","pic":4,"tail":"WXYZ","country":"JP","online":true,"kind":"room","stage":2,"join":true,"ago":0,"nick":"","since":1,"fresh":false},)"
+    R"({"id":"C","name":"CY","pic":0,"online":false,"kind":"","stage":0,"join":false,"ago":7200,"nick":"MATE","since":1,"fresh":true},)"
+    R"({"id":"D","name":"DI","online":false,"ago":-1}],)"
+    R"("requests":[{"id":"E","name":"ED","pic":1,"ago":60}],"sent":[{"id":"F","name":"FAY","pic":1,"ago":5}]})";
+
+} // namespace
+
+TEST_CASE("friends: the state told at the start") {
+    Fed fed;
+    CHECK(fed(kState));
+    const FriendsList& l = fed.list;
+    CHECK_EQ(l.me.name, std::string("ANN"));
+    CHECK_EQ(l.me.devices, 2);
+    CHECK(l.me.online && !l.me.join && l.me.recovery);
+    CHECK_EQ(l.friends.size(), std::size_t{3});
+    CHECK(l.friends[0].online && l.friends[0].kind == "room" && l.friends[0].stage == 2);
+    CHECK_EQ(l.friends[1].shown(), std::string("MATE"));
+    CHECK(l.friends[1].seen_known && fed.now - l.friends[1].seen == 7200s);
+    CHECK(!l.friends[2].seen_known);
+    CHECK_EQ(l.requests.size(), std::size_t{1});
+    CHECK(fed.now - l.requests[0].at == 60s);
+    CHECK_EQ(l.sent.size(), std::size_t{1});
+    CHECK_EQ(fed.notices.size(), std::size_t{1}); // (CY accepted while this player was away)
+    CHECK(fed.notices[0].kind == FriendsList::Notice::Kind::new_friend && fed.notices[0].id == "C");
+    CHECK(fed(kState)); // (connected again: put in place of the old, not added)
+    CHECK_EQ(fed.list.friends.size(), std::size_t{3});
+}
+
+TEST_CASE("friends: changes keep what they don't mention") {
+    Fed fed;
+    fed(kState), fed.notices.clear();
+    CHECK(fed(R"({"t":"friend","id":"C","name":"CYD","pic":9,"online":true,"kind":"alone","stage":5,"join":true,"ago":0})"));
+    CHECK_EQ(fed.list.friends[1].nick, std::string("MATE")); // (never told to the friend, so never in what comes of them)
+    CHECK(fed.list.friends[1].online && fed.list.friends[1].stage == 5 && fed.list.friends[1].name == "CYD");
+    CHECK(fed(R"({"t":"friend","id":"C","nick":"PAL"})"));
+    CHECK(fed.list.friends[1].online && fed.list.friends[1].shown() == "PAL" && fed.list.friends[1].name == "CYD");
+    CHECK(!fed(R"({"t":"friend","id":"X","name":"XI","online":true})")); // (no friend of ours: removed a moment ago)
+    CHECK(fed(R"({"t":"unfriend","id":"B"})"));
+    CHECK(!fed(R"({"t":"unfriend","id":"B"})"));
+    CHECK_EQ(fed.list.friends.size(), std::size_t{2});
+    CHECK(fed.notices.empty());
+}
+
+TEST_CASE("friends: requests both ways, and who is told of a new friend") {
+    Fed fed;
+    fed(kState), fed.notices.clear();
+    CHECK(fed(R"({"t":"request","id":"G","name":"GUS","pic":1,"ago":0})"));
+    CHECK(fed(R"({"t":"request","id":"G","name":"GUS","pic":2,"ago":0})")); // (sent again: one row, told once)
+    CHECK_EQ(fed.list.requests.size(), std::size_t{2});
+    CHECK_EQ(fed.list.requests[0].pic, 2); // (the newest first)
+    CHECK_EQ(fed.notices.size(), std::size_t{1});
+    // Ours to FAY accepted: told. ED's, accepted here: not.
+    CHECK(fed(R"({"t":"friend","id":"F","name":"FAY","online":true,"since":5,"fresh":true})"));
+    CHECK(fed(R"({"t":"friend","id":"E","name":"ED","online":true,"since":5,"fresh":true})"));
+    CHECK_EQ(fed.notices.size(), std::size_t{2});
+    CHECK_EQ(fed.notices[1].id, std::string("F"));
+    CHECK(fed.list.sent.empty());
+    CHECK(fed(R"({"t":"norequest","id":"G"})"));
+    CHECK(fed.list.requests.empty());
+    CHECK_EQ(fed.list.friends.size(), std::size_t{5});
+}
+
+TEST_CASE("friends: odd messages harm nothing") {
+    Fed fed;
+    fed(kState);
+    for (const char* m : {R"({})", R"([])", R"({"t":5})", R"({"t":"friend"})", R"({"t":"friend","id":7})", R"({"t":"later","id":"B"})"}) CHECK(!fed(m));
+    CHECK(fed(R"({"t":"friend","id":"B","stage":1e99,"pic":-5,"ago":1e300,"online":"yes"})"));
+    CHECK_EQ(fed.list.friends[0].stage, 15);
+    CHECK_EQ(fed.list.friends[0].pic, 0);
+    CHECK(fed(R"({"t":"state","friends":[{"name":"NOBODY"},5]})"));
+    CHECK(fed.list.friends.empty());
+}
+
+// No account, no connection: nothing asks the lobby anything.
+TEST_CASE("friends: without an account nothing is done; a damaged key file is set aside") {
+    const auto folder = std::filesystem::temp_directory_path() / ("spikeout-friends-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directory(folder);
+    const auto file = folder / "account.dat";
+    std::ofstream(file) << "spikeout-account-1 not-a-key\n";
+    {
+        FriendsClient c({.key_file = file.string(), .url = "ws://127.0.0.1:9/v1/lobby"});
+        CHECK(c.view().state == FriendsClient::State::no_account);
+        c.ask("ABCDEFGH");
+        const auto a = c.next_answer();
+        CHECK(a && a->to == "ask" && a->why == "connection");
+    }
+    CHECK(!std::filesystem::exists(file) && std::filesystem::exists(folder / "account.dat.old"));
+    std::filesystem::remove_all(folder);
+}
