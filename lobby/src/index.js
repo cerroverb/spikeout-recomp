@@ -44,7 +44,6 @@ import { DurableObject } from "cloudflare:workers";
 import { discordBack } from "./discord.js";
 import { friendsAdmin, friendsIn } from "./friends.js";
 import { fine } from "./names.js";
-import { privacy } from "./privacy.js";
 
 export { Friends } from "./friends.js"; // (the friends list: an object of its own)
 
@@ -80,6 +79,9 @@ const GUESS_AN_HOUR = 2.5e9;
 const LOGIN_TTL = 86400; // s
 const REVOKES = 40; // logins taken back a turn (the free plan allows 50 requests out in one)
 
+// What is kept about players, for them to read: PRIVACY.md (keep it true: what friends.js, discord.js and this file keep).
+const PRIVACY = "https://github.com/tastyrepublic/spikeout-recomp/blob/main/PRIVACY.md";
+
 export default {
 	async fetch(request, env) {
 		const url = new URL(request.url);
@@ -90,7 +92,7 @@ export default {
 		}
 		if (url.pathname === "/v1/friends") return friendsIn(request, env);
 		if (url.pathname === "/v1/friends/discord") return discordBack(request, env, url);
-		if (url.pathname === "/privacy") return privacy();
+		if (url.pathname === "/privacy") return Response.redirect(PRIVACY); // (the game opens this address)
 		if (url.pathname === "/") return new Response("Spikeout lobby\n", { headers: { "Content-Type": "text/plain" } });
 		if (url.pathname === "/v1/stats" || url.pathname === "/v1/problem" || url.pathname === "/v1/inputs") return reportIn(request, env, url);
 		if (url.pathname.startsWith("/v1/admin/")) return admin(request, env, url);

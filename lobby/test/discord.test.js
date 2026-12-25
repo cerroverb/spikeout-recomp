@@ -115,7 +115,7 @@ test("no application set: refused; the privacy page", async () => {
 	const none = await lobby(8803, 9348, { DISCORD_APP: "" });
 	try {
 		assert.equal(await why(await none.device(), { t: "discord", port: GAME, path: PATH }), "later");
-		const r = await fetch("http://127.0.0.1:8803/privacy");
-		assert.equal(r.status, 200), assert.match(await r.text(), /Delete account/);
+		const r = await fetch("http://127.0.0.1:8803/privacy", { redirect: "manual" });
+		assert.equal(r.status, 302), assert.match(r.headers.get("Location"), /^https:\/\/github\.com\/.*\/PRIVACY\.md$/);
 	} finally { none.stop(); }
 });

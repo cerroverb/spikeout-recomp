@@ -46,15 +46,15 @@ kept but a hash of the account's number (scope `identify`; name and picture come
 - 10 minutes for the player at Discord's page; asked again, the page before is over. 30 tries a day for an account or an address.
 - An attempt is a note at the connection: nothing in the database, gone with the connection.
 - Not on the iPad yet: a game asleep behind Safari can't be come back to this way.
-- `/privacy` (`lobby/src/privacy.js`) says what is kept, opened from the login page. Keep it true.
+- The privacy page is `PRIVACY.md` on GitHub (main); the lobby's `/privacy`, which the login page opens, goes there. Keep it true.
 
 **The application**, made once by the owner on their own Discord account; until its number is in `lobby/wrangler.jsonc`
 (`DISCORD_APP`), the game says "Discord login is not on yet":
 
 1. discord.com/developers/applications, New Application, a name (players see it on Discord's page).
 2. OAuth2: under Redirects add `https://spikeout-lobby.spikeout-lobby.workers.dev/v1/friends/discord`; Public Client on.
-3. General Information: an icon if wanted. The Privacy Policy URL `https://spikeout-lobby.spikeout-lobby.workers.dev/privacy` was refused
-   ("not allowed", 2026-12-25, the page not live yet): try again once it is, else the same text on GitHub.
+3. General Information: an icon if wanted. The Privacy Policy URL:
+   `https://github.com/tastyrepublic/spikeout-recomp/blob/main/PRIVACY.md` (the lobby's own address was refused, "not allowed", 2026-12-25).
 4. The Application ID (public) into `DISCORD_APP`. No secret is needed. (If one is ever wanted: `npx wrangler secret put
    DISCORD_SECRET`, typed by the owner.)
 
