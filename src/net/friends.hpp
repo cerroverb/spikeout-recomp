@@ -75,8 +75,14 @@ public:
         resting,    // the lobby's day is full: again at View::again
         turned_off, // by the owner; asked again now and then
     };
+    // An account logged out here (leave): its key is still on this device, one press from back in.
+    struct Saved {
+        std::string id{}, name{};
+        int pic = 0;
+    };
     struct View {
         State state = State::no_account;
+        std::vector<Saved> saved; // (the last one logged out first)
         std::string logged_out; // why there is no account now: "deleted", "others" or "key" (removed elsewhere), else ""
         Clock::time_point again{};
         bool known = false; // the list has been told once (kept while not connected)
@@ -110,6 +116,9 @@ public:
     // Getting an account, or back into one. One at a time; answered as the others.
     void create(const std::string& name, int pic);
     void enter(const std::string& recovery_code);
+    // Logged out on this device only, the key kept beside the key file (KEY_FILE.saved); and back in. Answered "leave", "back".
+    void leave();
+    void back(const std::string& id);
     // Tried at once if it was waiting for a connection (the panel opened). Never while the lobby rests.
     void try_now();
 
@@ -138,6 +147,10 @@ private:
     struct Key {
         std::string hex, pending; // (pending: "", "create" or "enter")
     };
+    struct Kept { // (a line of the saved file)
+        std::string hex{};
+        Saved who{};
+    };
     struct Asked {
         std::string to;
         Clock::time_point at;
@@ -158,13 +171,15 @@ private:
     void run();
     // One connection from its start to its end; the wait before the next.
     std::chrono::duration<double> connection();
-    bool message(const Json& m);
+    bool message(const Json& m, const std::shared_ptr<LobbyClient>& link);
     std::chrono::duration<double> pause(double from, double to);
 
     Key read_key() const;
     bool write_key(const Key& k);
     bool new_key(const std::string& pending);
     void drop_key(bool keep);
+    void read_saved();
+    bool write_saved(const std::vector<Kept>& all); // (locked; taken over only once written)
 
     const Options options_;
     mutable std::mutex lock_;
@@ -173,6 +188,7 @@ private:
     std::atomic<uint64_t> version_{1};
     View view_;
     Key key_;
+    std::vector<Kept> saved_;
     std::optional<Entry> entry_;
     std::shared_ptr<LobbyClient> link_;
     std::vector<Asked> asked_;

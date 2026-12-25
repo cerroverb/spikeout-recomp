@@ -78,6 +78,7 @@ void LobbyClient::connect(const std::string& build, const std::string& name, con
     // (tests: SPIKEOUT_TEST_LOBBY=URL, the window's too: a lobby run on this machine, lobby/'s `npm run dev`)
     const char* test = std::getenv("SPIKEOUT_TEST_LOBBY");
     hello.set("t", "hello"), hello.set("build", build), hello.set("name", name), hello.set("version", SPIKEOUT_VERSION);
+    hello.set("names", true); // (this version tells its player when a name is refused: take_name_refused)
     if (!kind.empty()) hello.set("kind", kind);
     open(test && *test ? test : url, hello.dump(), 20);
 }
@@ -86,6 +87,11 @@ void LobbyClient::open(const std::string& url, const std::string& first, int pol
     if (thread_.joinable()) return;
     thread_ = std::thread([this, url, first, poll] { run(url, first, poll); });
 }
+
+namespace {
+std::atomic<bool> name_refused{false};
+}
+bool LobbyClient::take_name_refused() { return name_refused.exchange(false); }
 
 LobbyClient::Refused LobbyClient::refused() const {
     std::lock_guard guard(lock_);
@@ -216,6 +222,7 @@ void LobbyClient::run(std::string url, std::string hello, int poll) {
             if (meta->flags & CURLWS_TEXT) {
                 if (frame == "pong") {
                 } else if (auto j = Json::parse(frame)) {
+                    if ((*j)["t"].as_string() == "welcome" && (*j)["name_ok"].kind() == Json::Kind::Bool && !(*j)["name_ok"].as_bool()) name_refused = true;
                     std::lock_guard guard(lock_);
                     in_.push_back(std::move(*j));
                     changed_.notify_all();

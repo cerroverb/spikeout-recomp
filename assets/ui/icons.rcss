@@ -1,0 +1,32 @@
+/* Made by tools/make-friends-icons.mjs: <img sprite="icon-people"/>, tinted by image-color. */
+@spritesheet icons {
+	src: icons.png;
+	icon-people: 4px 4px 56px 56px;
+	icon-check: 68px 4px 56px 56px;
+	icon-x: 132px 4px 56px 56px;
+	icon-plus: 196px 4px 56px 56px;
+	icon-add-player: 260px 4px 56px 56px;
+	icon-tag: 324px 4px 56px 56px;
+	icon-unfriend: 388px 4px 56px 56px;
+	icon-ban: 452px 4px 56px 56px;
+	icon-flag: 4px 68px 56px 56px;
+	icon-face: 68px 68px 56px 56px;
+	icon-pin: 132px 68px 56px 56px;
+	icon-eye: 196px 68px 56px 56px;
+	icon-eye-off: 260px 68px 56px 56px;
+	icon-join: 324px 68px 56px 56px;
+	icon-user: 388px 68px 56px 56px;
+	icon-out: 452px 68px 56px 56px;
+	icon-device-x: 4px 132px 56px 56px;
+	icon-devices: 68px 132px 56px 56px;
+	icon-trash: 132px 132px 56px 56px;
+	icon-user-plus: 196px 132px 56px 56px;
+	icon-key: 260px 132px 56px 56px;
+	icon-keyboard: 324px 132px 56px 56px;
+	icon-copy: 388px 132px 56px 56px;
+	icon-save: 452px 132px 56px 56px;
+	icon-back: 4px 196px 56px 56px;
+	icon-warn: 68px 196px 56px 56px;
+	icon-del: 132px 196px 56px 56px;
+	icon-hourglass: 196px 196px 56px 56px;
+}

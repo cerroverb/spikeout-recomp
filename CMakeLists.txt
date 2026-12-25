@@ -507,6 +507,20 @@ if(SPIKEOUT_GPU)
         GIT_SHALLOW TRUE
         SYSTEM)
     FetchContent_MakeAvailable(rmlui)
+    # RmlUi 6.3 limits a round corner by the box inside the border, not the whole box as CSS does: a button with a border
+    # had ends a little square. That file is built from a corrected copy; the download itself is left as it is.
+    set(rmlui_core_dir ${rmlui_SOURCE_DIR}/Source/Core)
+    file(READ ${rmlui_core_dir}/GeometryBackgroundBorder.cpp rmlui_corners)
+    string(REGEX REPLACE "scale_factor, inner_size\\.([xy])" "scale_factor, outer_size.\\1" rmlui_corners_fixed "${rmlui_corners}")
+    if(rmlui_corners_fixed STREQUAL rmlui_corners)
+        message(FATAL_ERROR "RmlUi's corner code has changed: look at this correction again")
+    endif()
+    file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/rmlui_corners.cpp CONTENT "${rmlui_corners_fixed}" @ONLY)
+    get_target_property(rmlui_core_sources rmlui_core SOURCES)
+    list(FILTER rmlui_core_sources EXCLUDE REGEX "GeometryBackgroundBorder\\.cpp$")
+    set_target_properties(rmlui_core PROPERTIES SOURCES "${rmlui_core_sources}")
+    target_sources(rmlui_core PRIVATE ${CMAKE_BINARY_DIR}/rmlui_corners.cpp)
+    target_include_directories(rmlui_core PRIVATE ${rmlui_core_dir})
 
     set(ui_out ${CMAKE_BINARY_DIR}/ui)
     file(MAKE_DIRECTORY ${ui_out})
@@ -514,6 +528,7 @@ if(SPIKEOUT_GPU)
     foreach(entry menu_rml:ui/menu.rml menu_rcss:ui/menu.rcss font_medium:fonts/BarlowCondensed-Medium.ttf
                   font_semibold:fonts/BarlowCondensed-SemiBold.ttf font_bold_italic:fonts/BarlowCondensed-BoldItalic.ttf
                   flags_png:ui/flags.png flags_rcss:ui/flags.rcss platforms_png:ui/platforms.png platforms_rcss:ui/platforms.rcss
+                  friends_rml:ui/friends.rml friends_rcss:ui/friends.rcss icons_png:ui/icons.png icons_rcss:ui/icons.rcss
                   controller_db:controllers/gamecontrollerdb.txt)
         string(REPLACE ":" ";" parts ${entry})
         list(GET parts 0 name)
@@ -544,9 +559,9 @@ if(SPIKEOUT_GPU)
     else()
         target_compile_options(qrcodegen PRIVATE -w)
     endif()
-    add_library(m3ui src/ui/menu.cpp ${ui_sources})
+    add_library(m3ui src/ui/menu.cpp src/ui/friends_panel.cpp ${ui_sources})
     target_include_directories(m3ui PUBLIC src)
-    target_link_libraries(m3ui PUBLIC SDL3::SDL3 PRIVATE rmlui_sdl_gpu RmlUi::RmlUi qrcodegen spikeout_warnings)
+    target_link_libraries(m3ui PUBLIC SDL3::SDL3 m3net PRIVATE rmlui_sdl_gpu RmlUi::RmlUi qrcodegen spikeout_warnings)
 
     add_library(m3gpu src/gpu/present.cpp src/gpu/real3d_gpu.cpp ${shader_sources})
     target_include_directories(m3gpu PUBLIC src)

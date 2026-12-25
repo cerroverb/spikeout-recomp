@@ -162,6 +162,31 @@ test("no connection: said, tried again; made with the same key once there is one
 	assert.notEqual(readFileSync(g.file, "utf8").split(" ")[1], key), await i.quit();
 });
 
+test("logged out here and back in, its key kept; another account meanwhile; shown offline while out", { skip }, async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b);
+	assert.equal((await a.do("leave")).why, "");
+	let v = await a.view((v) => v.state === "no_account");
+	assert.deepEqual([v.saved.map((s) => [s.id, s.name, s.pic]), v.friends.length, v.logged_out], [[[a.me.id, "ANN", 3]], 0, ""]);
+	assert.ok(!existsSync(a.file));
+	await b.view((v) => !v.friends[0].online);
+	assert.equal((await a.do("create ZED 5")).why, ""); // (at once: the old connection's end is not taken for its answer)
+	const zed = (await a.view((v) => online(v) && v.me.name === "ZED")).me;
+	assert.equal((await a.do("back " + a.me.id)).why, "have");
+	assert.equal((await a.do("leave")).why, ""), await a.quit();
+	const c = game(a.file); // (still there at the next start)
+	v = await c.view((v) => v.state === "no_account");
+	assert.deepEqual(v.saved.map((s) => s.name), ["ZED", "ANN"]);
+	assert.equal((await c.do("back " + a.me.id)).why, "");
+	v = await c.view((v) => online(v) && v.me.name === "ANN");
+	assert.deepEqual([v.friends.length, v.saved.map((s) => s.id)], [1, [zed.id]]);
+	await b.view((v) => v.friends[0].online);
+	const code = (await c.do("recovery")).code;
+	await c.do("leave"), assert.equal((await c.do("enter " + code)).why, ""); // (in again by the code: not listed twice)
+	await c.view((v) => online(v) && v.saved.length === 1 && v.saved[0].id === zed.id);
+	await c.quit(), await b.quit();
+});
+
 test("the day's limit: rests, and so does one that starts then; turned off by the owner, and on again", { skip }, async () => {
 	const a = await person("ANN", FULL);
 	const others = [];

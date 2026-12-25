@@ -44,6 +44,9 @@ public:
         int retry_after = 0;
     };
     Refused refused() const;
+    // The lobby refused this player's name (bad words: lobby/src/names.js) and gave the others a plain one instead: true
+    // once each time a connection hears it, whichever it was.
+    static bool take_name_refused();
     bool connected() const { return connected_; }
     bool failed() const { return failed_; }
     std::string error() const;

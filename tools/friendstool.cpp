@@ -5,7 +5,7 @@
 //
 // Commands, a line each: create NAME [PIC], enter CODE, find CODE, ask CODE, accept|decline|cancel|remove|block|unblock ID,
 // nick ID NAME, report ID WHY(0-2) [block], set NAME VALUE (name, pic, show_country, online, join), doing KIND STAGE
-// (KIND - for nothing), recovery, blocked, others, forget, delete, now (try the connection now), view, quit.
+// (KIND - for nothing), recovery, blocked, others, forget, delete, leave, back ID, now (try the connection now), view, quit.
 // Out, a line of JSON each: {"view": ...} whenever anything changed, {"answer": ...}, {"notice": ...}. The recovery code is
 // shown as it comes; the key never.
 #include "net/friends.hpp"
@@ -32,6 +32,13 @@ Json shown(const FriendsClient::View& v) {
     static constexpr const char* kStates[] = {"no_account", "connecting", "online", "waiting", "resting", "turned_off"};
     Json j = Json::object();
     j.set("state", kStates[static_cast<int>(v.state)]), j.set("logged_out", v.logged_out), j.set("known", v.known);
+    Json saved = Json::array();
+    for (const auto& s : v.saved) {
+        Json o = Json::object();
+        o.set("id", s.id), o.set("name", s.name), o.set("pic", s.pic);
+        saved.push(o);
+    }
+    j.set("saved", saved);
     const auto& me = v.list.me;
     Json m = Json::object();
     m.set("id", me.id), m.set("name", me.name), m.set("pic", me.pic), m.set("code", me.code), m.set("country", me.country);
@@ -124,6 +131,8 @@ int main(int argc, char** argv) {
             else if (what == "others") client.log_out_others();
             else if (what == "forget") client.forget_device();
             else if (what == "delete") client.delete_account();
+            else if (what == "leave") client.leave();
+            else if (what == "back") client.back(a);
             else if (what == "now") client.try_now();
             else if (what == "view") seen = 0;
             else if (!what.empty()) std::fprintf(stderr, "no such command: %s\n", what.c_str());

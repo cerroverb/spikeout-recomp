@@ -1,0 +1,1251 @@
+#include "ui/friends_panel.hpp"
+
+#include "ui/assets.hpp"
+
+#include <RmlUi/Core.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <string_view>
+
+namespace ui {
+
+namespace {
+
+using State = net::FriendsClient::State;
+using Seconds = std::chrono::duration<double>;
+
+constexpr const char* kCodeLetters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // (as the lobby's: no 0, 1, I, O)
+constexpr std::string_view kNameLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_.";
+constexpr std::size_t kNameLength = 12, kFriendCode = 8, kRecoveryCode = 16;
+constexpr float kMotion = 0.2f; // s
+constexpr double kHoldToDelete = 2; // s
+constexpr float kHoldWidth = 296, kHoldRound = 19; // dp: the button to hold, inside its border, and its round ends
+
+// A switch, the menu's own (Menu::rebuild): a groove with its top's shadow, a glossy knob.
+std::string switch_rml(bool on) {
+    return "<div class=\"switch" + std::string(on ? " on" : "") +
+           "\"><div class=\"shade\"></div><div class=\"knob\"><div class=\"gt\"></div><div class=\"gb\"></div></div></div>";
+}
+
+std::string escape(const std::string& s) {
+    std::string o;
+    for (const char c : s) {
+        if (c == '&') o += "&amp;";
+        else if (c == '<') o += "&lt;";
+        else if (c == '>') o += "&gt;";
+        else if (c == '"') o += "&quot;";
+        else o += c;
+    }
+    return o;
+}
+
+std::string upper(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string icon(const std::string& name, const char* cls = "") { return "<img class=\"ic" + std::string(cls) + "\" sprite=\"icon-" + name + "\"/>"; }
+// (the pictures come from the player's own ROM later: a question mark until then)
+std::string face(int, const char* cls = "") { return "<div class=\"face" + std::string(cls) + "\">?</div>"; }
+
+std::string label(const std::string& name, const std::string& detail = {}, const std::string& tag = {}) {
+    return "<div class=\"label\"><div class=\"nm\">" + escape(name) + (tag.empty() ? "" : "<span class=\"tg\"> &nbsp;" + escape(tag) + "</span>") +
+           "</div>" + (detail.empty() ? "" : "<div class=\"detail\">" + escape(detail) + "</div>") + "</div>";
+}
+
+int64_t since(FriendsPanel::Clock::time_point t) { return std::chrono::duration_cast<std::chrono::seconds>(FriendsPanel::Clock::now() - t).count(); }
+
+std::string playing_text(const net::FriendsList::Friend& f) {
+    const std::string stage = f.stage > 0 ? "stage " + std::to_string(f.stage) : "";
+    if (f.kind == "room") return stage.empty() ? "In a network game" : "Network game, " + stage;
+    if (f.kind == "direct") return stage.empty() ? "In an arcade link" : "Arcade link, " + stage;
+    if (f.kind == "alone") return stage.empty() ? "Playing alone" : "Playing alone, " + stage;
+    return "Online";
+}
+
+std::string sent_text(int64_t s) {
+    const int64_t days = s / 86400;
+    return s < 3600 ? "Sent just now" : days < 1 ? "Sent today" : days == 1 ? "Sent yesterday" : "Sent " + std::to_string(days) + " days ago";
+}
+
+// The time of day `seconds` from now, by this computer's clock.
+std::string clock_in(double seconds) {
+    const std::time_t at = std::time(nullptr) + static_cast<std::time_t>(std::max(0.0, seconds)) + 59; // (never a minute early)
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &at);
+#else
+    localtime_r(&at, &local);
+#endif
+    char text[8];
+    std::snprintf(text, sizeof text, "%02d:%02d", local.tm_hour % 24, local.tm_min % 60);
+    return text;
+}
+
+std::string wait_text(int seconds) {
+    if (seconds >= 3600) return "Too many tries. Again in " + std::to_string((seconds + 3599) / 3600) + " h.";
+    return "Too many tries. Again in " + std::to_string(std::max(1, (seconds + 59) / 60)) + " min.";
+}
+
+} // namespace
+
+std::string clean_friend_name(const std::string& typed, bool end) {
+    std::string o;
+    for (const char c : upper(typed))
+        if (o.size() < kNameLength && kNameLetters.find(c) != std::string_view::npos && !(o.empty() && c == ' ')) o += c;
+    if (end)
+        while (!o.empty() && o.back() == ' ') o.pop_back();
+    return o;
+}
+
+std::string last_seen_text(int64_t s) {
+    const int64_t min = s / 60, hours = s / 3600, days = s / 86400;
+    if (min < 2) return "Last seen just now";
+    if (hours < 1) return "Last seen " + std::to_string(min) + " min ago";
+    if (hours < 24) return "Last seen " + std::to_string(hours) + (hours == 1 ? " hour ago" : " hours ago");
+    if (days == 1) return "Last seen yesterday";
+    if (days <= 30) return "Last seen " + std::to_string(days) + " days ago";
+    return "Last seen over a month ago";
+}
+
+// ---- The document ----
+
+bool FriendsPanel::init(Rml::Context* context, SDL_Window* window, const std::set<std::string>& flags) {
+    ctx_ = context, window_ = window, flags_ = &flags;
+    std::string page(assets::friends_rml.text());
+    if (const auto head = page.find("</head>"); head != std::string::npos)
+        page.insert(head, "<style>" + std::string(assets::friends_rcss.text()) + std::string(assets::icons_rcss.text()) +
+                              std::string(assets::flags_rcss.text()) + "</style>");
+    doc_ = ctx_->LoadDocumentFromMemory(page);
+    if (doc_) doc_->SetClass("gone", true);
+    return doc_ != nullptr;
+}
+
+Rml::Element* FriendsPanel::el(const std::string& id) const { return doc_ ? doc_->GetElementById(id) : nullptr; }
+
+void FriendsPanel::menu_opened() {
+    if (!doc_ || menu_) return;
+    menu_ = true, dirty_ = true;
+    doc_->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    doc_->SetClass("menu", true);
+    if (Rml::Element* b = el("fw")) {
+        const Rml::Property from(0.0f, Rml::Unit::NUMBER);
+        b->Animate("opacity", Rml::Property(1.0f, Rml::Unit::NUMBER), kMotion, Rml::Tween(Rml::Tween::Cubic, Rml::Tween::Out), 1, false, 0, &from);
+    }
+}
+
+void FriendsPanel::menu_closed() {
+    if (!doc_ || !menu_) return;
+    menu_ = open_ = focus_ = false;
+    pages_.clear();
+    pointer_down_ = dragging_ = false;
+    hold(false);
+    doc_->SetClass("menu", false), doc_->SetClass("open", false), doc_->SetClass("gone", true);
+    doc_->Hide();
+}
+
+float FriendsPanel::room() const {
+    Rml::Element* b = el("fw");
+    return (square_ ? 24.0f : 48.0f) + (b ? b->GetOffsetWidth() / ratio_ : 0);
+}
+
+void FriendsPanel::set_open(bool open, bool focused) {
+    if (open == open_) return focus(focused);
+    open_ = open;
+    if (open) {
+        if (view_.state == State::waiting) client_.try_now();
+        doc_->SetClass("gone", false);
+        rml_.clear(), was_.clear(), page_.clear(); // (nothing slides from where it was before)
+    } else {
+        pages_.clear(), gone_at_ = Clock::now() + std::chrono::milliseconds(250);
+        hold(false);
+    }
+    doc_->SetClass("open", open);
+    dirty_ = true;
+    focus(open && focused);
+    if (focus_changed) focus_changed(); // (what the panel lies over goes or comes back)
+}
+
+void FriendsPanel::focus(bool on) {
+    if (focus_ == on) return;
+    focus_ = on;
+    if (!on) hold(false), field_tapped_ = false;
+    show_chosen(false);
+    dirty_ = true; // (a field's cursor)
+    if (focus_changed) focus_changed();
+}
+
+void FriendsPanel::unfocus() { focus(false); }
+
+// ---- What is on it ----
+
+std::string FriendsPanel::page_id() const {
+    if (!pages_.empty()) return "p" + std::to_string(static_cast<int>(pages_.back().page)) + pages_.back().id + (pages_.back().digits ? "d" : "");
+    if (view_.state == State::no_account) return view_.saved.empty() ? "welcome" : "saved";
+    if (view_.state == State::resting || view_.state == State::turned_off) return "rest";
+    return "l" + std::to_string(tab_);
+}
+
+std::size_t FriendsPanel::spot(const std::string& key, std::function<void()> press) {
+    std::string k = key;
+    for (int n = 2; std::any_of(spots_.begin(), spots_.end(), [&](const Spot& s) { return s.key == k; }); ++n) k = key + "#" + std::to_string(n);
+    spots_.push_back({k, std::move(press)});
+    return spots_.size() - 1;
+}
+
+void FriendsPanel::row(const std::string& key, const std::string& cls, const std::string& inside, std::function<void()> press,
+                       std::vector<std::pair<std::string, std::function<void()>>> buttons) {
+    const std::size_t i = spot(key, std::move(press));
+    const std::string id = "s" + std::to_string(i);
+    rml_ += "<div class=\"row " + cls + "\" id=\"" + id + "\">" + inside;
+    for (std::size_t b = 0; b < buttons.size(); ++b) {
+        rml_ += "<div class=\"ib" + std::string(buttons[b].first == "check" ? " yes" : "") + "\" id=\"b" + std::to_string(i) + "_" + std::to_string(b) +
+                "\">" + icon(buttons[b].first) + "</div>";
+        spots_[i].parts.push_back(std::move(buttons[b].second));
+    }
+    rml_ += "</div>";
+    parts_shown_.push_back({id, spots_[i].key});
+}
+
+void FriendsPanel::act(const char* name, const std::string& text, std::function<void()> press, const std::string& value, const std::string& detail) {
+    row(text, detail.empty() ? "a" : "", icon(name) + label(text, detail) + (value.empty() ? "" : "<span class=\"val\">" + escape(value) + "</span>"), std::move(press));
+}
+
+void FriendsPanel::toggle(const char* name, const std::string& text, bool on, const char* what) {
+    row(text, "a", icon(name) + label(text) + switch_rml(on), [this, on, what] {
+        net::Json j = net::Json::object();
+        j.set(what, !on);
+        client_.set(std::move(j));
+    });
+}
+
+void FriendsPanel::section(const std::string& text) {
+    const std::string id = "h" + std::to_string(parts_shown_.size());
+    rml_ += "<div class=\"sec\" id=\"" + id + "\">" + escape(text) + "</div>";
+    parts_shown_.push_back({id, "sec " + text.substr(0, text.find(','))}); // (the same one, whatever its count)
+}
+
+void FriendsPanel::words(const std::string& text, bool bad) {
+    const std::string id = "h" + std::to_string(parts_shown_.size());
+    rml_ += "<div class=\"pn" + std::string(bad ? " er" : "") + "\" id=\"" + id + "\">" + escape(text) + "</div>";
+    parts_shown_.push_back({id, text});
+}
+
+void FriendsPanel::who(const std::string& name, int pic, const std::vector<std::string>& lines, const std::string& country) {
+    rml_ += "<div class=\"who\">" + face(pic, " big") + "<div class=\"t\"><div class=\"n\"><span id=\"whon\">" + (name.empty() ? "&nbsp;" : escape(name)) + "</span>" +
+            (flags_->count(country) ? "<img class=\"flag\" sprite=\"flag-" + country + "\"/>" : std::string()) + "</div>";
+    for (const std::string& l : lines) rml_ += "<div class=\"d\">" + escape(l) + "</div>";
+    rml_ += "</div></div>";
+}
+
+void FriendsPanel::centre(const char* name, const std::string& title, const std::string& text) {
+    rml_ += "<div class=\"cen\">" + (*name ? icon(name, std::string_view(name) == "hourglass" ? " own" : "") : std::string()) + "<div class=\"wt\">" + escape(title) +
+            "</div></div>";
+    if (!text.empty()) rml_ += "<div class=\"pn\" style=\"text-align: center; padding-bottom: 16dp;\">" + escape(text) + "</div>";
+}
+
+void FriendsPanel::field(const std::string& title, const std::string& text, const std::string& hint) {
+    section(text.empty() ? title : title + ", " + std::to_string(text.size()) + "/" + std::to_string(kNameLength));
+    const std::size_t i = spot("field", [this] {
+        if (device_ == Device::pad) {
+            At letters{.page = Page::letters};
+            letters.text = pages_.back().text;
+            go(letters);
+        } else if (device_ == Device::touch) {
+            field_tapped_ = true, dirty_ = true;
+        } else choose(static_cast<int>(spots_.size()) - 1); // (typed: on to the button)
+    });
+    spots_[i].field = true;
+    const bool here = focus_ && chosen_ == static_cast<int>(i) && (device_ == Device::keys || field_tapped_);
+    rml_ += "<div class=\"row fld\" id=\"s" + std::to_string(i) + "\"><div class=\"box\">" +
+            (text.empty() && !here ? "<span class=\"hint\">" + escape(hint) + "</span>" : "<span>" + escape(text) + "</span>") +
+            (here ? "<span class=\"cur\">|</span>" : "") + "</div></div>";
+}
+
+void FriendsPanel::slots(const std::string& text, int groups, bool bad) {
+    rml_ += "<div class=\"slots" + std::string(groups == 2 ? " half" : "") + (bad ? " bad" : "") + "\" id=\"slots\">";
+    for (std::size_t g = 0; g < static_cast<std::size_t>(groups); ++g) {
+        rml_ += "<div class=\"four\">";
+        for (std::size_t i = g * 4; i < g * 4 + 4; ++i)
+            rml_ += "<div class=\"sl" + std::string(i == text.size() ? " now" : "") + "\">" + (i < text.size() ? std::string(1, text[i]) : "&nbsp;") + "</div>";
+        rml_ += "</div>";
+    }
+    rml_ += "</div>";
+}
+
+void FriendsPanel::grid(const std::vector<std::string>& cells, std::function<void(const std::string&)> pick, const char* cls) {
+    const std::size_t i = spot("grid " + cells.front(), {});
+    spots_[i].grid = true;
+    rml_ += "<div class=\"ky\" id=\"s" + std::to_string(i) + "\">";
+    for (std::size_t c = 0; c < cells.size(); ++c) {
+        const std::string& text = cells[c];
+        spots_[i].empty.push_back(text.empty());
+        spots_[i].parts.push_back([pick, text] { pick(text); });
+        const char* pic = text == "Delete" ? "del" : text == "Paste" ? "copy" : "";
+        rml_ += "<div class=\"k1" + std::string(cls) + (text.empty() ? " no" : "") + "\" id=\"c" + std::to_string(i) + "_" + std::to_string(c) + "\">" +
+                (*pic ? icon(pic) : "") + "<span>" + escape(text) + "</span></div>";
+    }
+    rml_ += "</div>";
+}
+
+// The letters of a code to pick (a controller, a mouse); on a touch screen the system's own keyboard types it.
+void FriendsPanel::code_keys() {
+    auto pick = [this](const std::string& c) { c == "Delete" ? rub_out() : c == "Paste" ? paste() : type(c); };
+    if (!(device_ == Device::touch && SDL_HasScreenKeyboardSupport())) {
+        for (int r = 0; r < 32; r += 8) {
+            std::vector<std::string> cells;
+            for (int c = 0; c < 8; ++c) cells.emplace_back(1, kCodeLetters[r + c]);
+            grid(cells, pick);
+        }
+        grid({"Delete", "Paste"}, pick, " w");
+    } else grid({"Paste"}, pick, " w");
+}
+
+void FriendsPanel::main_button(const char* name, const std::string& text, std::function<void()> press, bool held) {
+    const std::size_t i = spot("main " + text, std::move(press));
+    spots_[i].foot = true, spots_[i].hold = held;
+    foot_ += "<div class=\"wide" + std::string(held ? " hd" : "") + (busy_.empty() ? "" : " busy") + "\" id=\"s" + std::to_string(i) + "\">" +
+             (held ? "<div id=\"fhold\"></div>" : "") + (*name ? icon(name) : std::string()) + "<span class=\"over\">" + escape(text) + "</span></div>";
+}
+
+void FriendsPanel::quiet_button(const std::string& text, std::function<void()> press) {
+    const std::size_t i = spot("main " + text, std::move(press));
+    spots_[i].foot = true;
+    foot_ += "<div class=\"quiet\" id=\"s" + std::to_string(i) + "\">" + escape(text) + "</div>";
+}
+
+void FriendsPanel::tab_friends(const net::FriendsClient::View& v) {
+    const auto& l = v.list;
+    const bool online = v.state == State::online;
+    if (!online) {
+        if (!v.known) {
+            if (v.state == State::connecting) return centre("people", "Connecting", "");
+            centre("warn", "No connection", "It tries again by itself.");
+            return act("people", "Try now", [this] { client_.try_now(); });
+        }
+        words(v.state == State::connecting ? "Connecting..." : "No connection. It tries again by itself.");
+        if (v.state == State::waiting) act("people", "Try now", [this] { client_.try_now(); });
+    }
+    if (!l.requests.empty()) section("Friend requests, " + std::to_string(l.requests.size()));
+    for (const auto& q : l.requests)
+        row("q " + q.id, "", face(q.pic) + label(q.name, "Wants to be friends"), [this, q] { go({.page = Page::request, .id = q.id, .name = q.name, .pic = q.pic}); },
+            {{"check", [this, id = q.id] { client_.accept(id); }}, {"x", [this, id = q.id] { client_.decline(id); }}});
+
+    // (those online by name; the others by when they were seen last. With no connection nobody is known to be online)
+    std::vector<const net::FriendsList::Friend*> on, off;
+    for (const auto& f : l.friends) (online && f.online ? on : off).push_back(&f);
+    std::sort(on.begin(), on.end(), [](const auto* a, const auto* b) { return a->shown() < b->shown(); });
+    std::stable_sort(off.begin(), off.end(), [](const auto* a, const auto* b) {
+        return std::pair(a->seen_known, a->seen) > std::pair(b->seen_known, b->seen);
+    });
+    for (const bool group : {true, false}) {
+        const auto& list = group ? on : off;
+        if (list.empty()) continue;
+        section((group ? "Online, " : online ? "Offline, " : "Friends, ") + std::to_string(list.size()));
+        for (const auto* f : list) {
+            // (a nickname with their own name after it; two alike with none: the end of their friend codes)
+            const bool twin = f->nick.empty() && std::any_of(l.friends.begin(), l.friends.end(), [&](const auto& o) { return &o != f && o.nick.empty() && o.name == f->name; });
+            const std::string detail = group ? playing_text(*f) : !online && f->online ? "" : f->seen_known ? last_seen_text(since(f->seen)) : "Offline";
+            row("f " + f->id, group ? "" : "dim", face(f->pic) + label(f->shown(), detail, !f->nick.empty() ? f->name : twin ? f->tail : ""),
+                [this, id = f->id] { go({.page = Page::friend_, .id = id}); });
+        }
+    }
+    if (l.friends.empty()) words("No friends yet.");
+}
+
+void FriendsPanel::tab_me(const net::FriendsClient::View& v) {
+    const auto& me = v.list.me;
+    if (!v.known) return tab_friends(v);
+    who(me.name, me.pic, {v.state != State::online ? "No connection" : me.online ? "Online" : "Shown as offline"}, me.show_country ? me.country : "");
+    if (me.renamed) words("Your name was taken away. Please choose another.", true);
+    act("face", "Name", [this] {
+        At at{.page = Page::rename};
+        at.text = view_.list.me.renamed ? "" : view_.list.me.name;
+        go(at);
+    }, "Change");
+    toggle(me.online ? "eye" : "eye-off", "Show me as online", me.online, "online");
+    if (!me.online) words("Friends see when you turned this off.");
+    toggle("pin", "Show my country", me.show_country, "show_country");
+    toggle("join", "Friends can join my game", me.join, "join");
+    section("Your friend code");
+    auto copy = [this, code = me.code] {
+        SDL_SetClipboardText(code.c_str());
+        host_.say("FRIEND CODE COPIED");
+    };
+    row("code", "a", label(me.code.substr(0, 4) + "-" + me.code.substr(std::min<std::size_t>(4, me.code.size()))) + icon("copy"), copy);
+    words("Share it to add friends.");
+    act("user", "Account", [this] { go({.page = Page::account}); }, me.recovery || me.discord ? ">" : "Add a login");
+}
+
+void FriendsPanel::no_account(const net::FriendsClient::View& v) {
+    if (v.logged_out == "deleted") words("This account was deleted on another device.");
+    else if (v.logged_out == "others") words("You were logged out from another device.");
+    else if (v.logged_out == "key") words("This device is logged out of its account.");
+    auto log_in = [this] { go({.page = Page::code_in}); };
+    if (v.saved.empty()) {
+        centre("people", "Play with your friends", "");
+        for (const auto& [i, t] : {std::pair{"add-player", "Add them by friend code"}, std::pair{"eye", "See who is online"}, std::pair{"join", "See what they play"}})
+            rml_ += "<div class=\"wl\">" + icon(i) + "<span>" + t + "</span></div>";
+        main_button("", "Create account", [this] {
+            At at{.page = Page::create};
+            at.text = host_.player_name ? clean_friend_name(host_.player_name(), true) : "";
+            go(at);
+        });
+        quiet_button("I have an account", log_in);
+    } else if (v.saved.size() == 1) {
+        const auto& s = v.saved.front();
+        rml_ += "<div style=\"height: 34dp;\"></div>" + face(s.pic, " saved") + "<div class=\"wt\" style=\"text-align: center;\">" + escape(s.name) +
+                "</div><div class=\"pn\" style=\"text-align: center;\">You are logged out. Friends see you as offline.</div>";
+        main_button("", "Log back in", [this, id = s.id] { client_.back(id); });
+        quiet_button("Use another account", [this] { go({.page = Page::code_in, .name = "saved"}); });
+    } else {
+        section("Log back in as");
+        for (const auto& s : v.saved)
+            row("saved " + s.id, "", face(s.pic) + label(s.name, "On this device") + "<span class=\"val\">&gt;</span>", [this, id = s.id] { client_.back(id); });
+        main_button("", "Use another account", [this] { go({.page = Page::code_in, .name = "saved"}); });
+    }
+}
+
+void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
+    const auto& me = v.list.me;
+    const auto& l = v.list;
+    auto find = [](const auto& list, const std::string& id) {
+        const auto it = std::find_if(list.begin(), list.end(), [&](const auto& x) { return x.id == id; });
+        return it == list.end() ? nullptr : &*it;
+    };
+    switch (at.page) {
+    case Page::friend_: {
+        const auto* f = find(l.friends, at.id);
+        if (!f) return;
+        const bool on = v.state == State::online && f->online;
+        std::vector<std::string> lines{on ? playing_text(*f) : v.state != State::online && f->online ? "No connection" : f->seen_known ? last_seen_text(since(f->seen)) : "Offline"};
+        lines.push_back(f->nick.empty() ? "Friend code ends in " + f->tail : "Their name: " + f->name);
+        who(f->shown(), f->pic, lines, f->country);
+        act("tag", "Nickname", [this, id = f->id, nick = f->nick] { go({.page = Page::nick, .id = id, .text = nick}); }, f->nick.empty() ? "Add" : "Change");
+        act("unfriend", "Remove friend", [this, id = f->id] { client_.remove(id); });
+        act("ban", "Block", [this, id = f->id] { client_.block(id); });
+        act("flag", "Report player", [this, id = f->id, name = f->shown(), pic = f->pic] { go({.page = Page::report, .id = id, .name = name, .pic = pic}); });
+        break;
+    }
+    case Page::nick: {
+        const auto* f = find(l.friends, at.id);
+        if (!f) return;
+        who(f->shown(), f->pic, {f->nick.empty() ? "Friend code ends in " + f->tail : "Their name: " + f->name}, f->country);
+        field("Your nickname for them", at.text, "Type a nickname");
+        words("Only you see it. Empty: their own name.");
+        main_button("", "Save", [this, id = f->id] { busy_ = "nick", client_.nick(id, clean_friend_name(pages_.back().text, true)); });
+        break;
+    }
+    case Page::request: {
+        who(at.name, at.pic, {"Wants to be your friend"});
+        act("check", "Accept", [this, id = at.id] { client_.accept(id); });
+        act("x", "Decline", [this, id = at.id] { client_.decline(id); });
+        act("flag", "Report player", [this, id = at.id, name = at.name, pic = at.pic] { go({.page = Page::report, .id = id, .name = name, .pic = pic}); });
+        words("They are not told if you decline.");
+        break;
+    }
+    case Page::report: {
+        who(at.name, at.pic, {"They are not told"});
+        section("What is wrong?");
+        const char* const kWhy[] = {"Bad name", "Rude or threatening", "Pretending to be someone else"};
+        for (int i = 0; i < 3; ++i)
+            row(kWhy[i], "a", label(kWhy[i]) + (at.reason == i ? icon("check") : ""), [this, i] { pages_.back().reason = i, dirty_ = true; });
+        section("Also");
+        row("block", "a", icon("ban") + label("Block " + at.name) + switch_rml(at.on),
+            [this] { pages_.back().on = !pages_.back().on, dirty_ = true; });
+        words("We get their name and your reason.");
+        main_button("", "Send report", [this] {
+            const At& r = pages_.back();
+            if (r.reason < 0) return host_.say("CHOOSE WHAT IS WRONG FIRST");
+            busy_ = "report", client_.report(r.id, r.reason, r.on);
+        });
+        break;
+    }
+    case Page::account: {
+        const int others = std::max(0, me.devices - 1);
+        section("Log in on another device with");
+        act("key", "Recovery code", [this] { go({.page = view_.list.me.recovery ? Page::code_have : Page::code_new}); }, me.recovery ? "Made" : "Make", "16 letters and numbers");
+        if (!me.recovery && !me.discord) words("Set one up, or you lose this account with this device.");
+        section("This device");
+        act("out", "Log out", [this] { client_.leave(); });
+        act("device-x", "Remove from this device", [this] { go({.page = Page::remove}); });
+        section("Everywhere");
+        act("devices", "Log out other devices", [this, others] { others ? go({.page = Page::others}) : host_.say("NO OTHER DEVICE IS LOGGED IN"); },
+            others ? std::to_string(others) : "None");
+        act("ban", "Blocked players", [this] { client_.blocked(); }, ">");
+        act("trash", "Delete account", [this] { go({.page = Page::erase}); });
+        break;
+    }
+    case Page::code_have:
+        centre("key", "You have a code", "Lost it? Make a new one. The old one stops working.");
+        act("key", "Make a new code", [this] { pages_.back().page = Page::code_new, dirty_ = true; });
+        break;
+    case Page::code_new:
+        if (at.code.empty()) {
+            centre("key", "Making your code", "");
+            break;
+        }
+        words("Save it now. It is shown only once.");
+        rml_ += "<div class=\"big4\">";
+        for (std::size_t i = 0; i < 16; i += 4)
+            rml_ += (i == 8 ? "<br/><span>" : "<span>") + escape(at.code.substr(std::min(i, at.code.size()), 4)) + "</span>";
+        rml_ += "</div>";
+        act("copy", "Copy", [this, code = at.code] {
+            SDL_SetClipboardText(code.c_str());
+            host_.say("RECOVERY CODE COPIED");
+        });
+        act("save", "Save to a file", [this, code = at.code] {
+            const std::string name = host_.save_code ? host_.save_code(code) : "";
+            host_.say(name.empty() ? "THE FILE CAN'T BE WRITTEN" : "SAVED: " + name);
+        });
+        words("Never share it. Anyone with it can log in as you.");
+        main_button("", "I saved it", [this] { back(); });
+        break;
+    case Page::remove:
+        if (me.recovery || me.discord) {
+            who(me.name, me.pic, {"Leaves this device only"});
+            words("Your account and friends are kept. You will need your recovery code to log back in. Do you have it?");
+            act("key", "Make a new code", [this] { go({.page = Page::code_new}); });
+            main_button("", "Remove from this device", [this] { busy_ = "forget", client_.forget_device(); });
+        } else {
+            centre("warn", "You could not get back in", "This account has no way to log in yet. Set one up first, or " + me.name + " and your friends are lost for good.");
+            act("key", "Recovery code", [this] { go({.page = Page::code_new}); }, "Make", "16 letters and numbers");
+        }
+        break;
+    case Page::others:
+        who(me.name, me.pic, {"Logged in on " + std::to_string(std::max(0, me.devices - 1)) + " other device" + (me.devices == 2 ? "" : "s")});
+        words(me.recovery || me.discord ? "They need your recovery code to log back in." : "They could not log back in: this account has no recovery code yet.");
+        if (me.recovery) {
+            words("Someone knows your code? Make a new one.");
+            act("key", "Make a new code", [this] { go({.page = Page::code_new}); });
+        }
+        act("x", "Cancel", [this] { back(); });
+        main_button("", "Log out other devices", [this] { busy_ = "others", client_.log_out_others(); });
+        break;
+    case Page::erase:
+        who(me.name, me.pic, {"Deleted on every device"});
+        words("Your name, friends and friend code are deleted for good. Nobody can bring them back.");
+        act("check", "Keep my account", [this] { back(); });
+        act("device-x", "Only remove from this device", [this] { pages_.back() = {.page = Page::remove}, dirty_ = true; });
+        main_button("", "Hold to delete", {}, true);
+        break;
+    case Page::blocked:
+        if (at.players.empty()) words("Nobody is blocked.");
+        for (const auto& p : at.players)
+            row("p " + p.id, "", face(p.pic) + label(p.name) + "<span class=\"val\">Unblock</span>", [this, id = p.id] { client_.unblock(id); });
+        break;
+    case Page::add:
+        if (!me.code.empty()) words("Your code: " + me.code.substr(0, 4) + "-" + me.code.substr(std::min<std::size_t>(4, me.code.size())));
+        act("keyboard", "Type a code", [this] { go({.page = Page::friend_code}); });
+        act("copy", "Copy my code", [this] {
+            SDL_SetClipboardText(view_.list.me.code.c_str());
+            host_.say("FRIEND CODE COPIED");
+        });
+        if (!l.sent.empty()) {
+            section("Sent, " + std::to_string(l.sent.size()));
+            for (const auto& r : l.sent)
+                row("r " + r.id, "", face(r.pic) + label(r.name, sent_text(since(r.at))), [this, r] { go({.page = Page::sent, .id = r.id, .name = r.name, .pic = r.pic}); },
+                    {{"x", [this, id = r.id] { client_.cancel(id); }}});
+            words("Requests end after 30 days.");
+        }
+        break;
+    case Page::friend_code:
+        slots(at.text, 2, !at.bad.empty());
+        code_keys();
+        words(at.bad.empty() ? "It is on your friend's profile." : at.bad, !at.bad.empty());
+        main_button("", "Find player", [this] { send_code(); });
+        break;
+    case Page::found:
+        who(at.name, at.pic, {"Is this your friend?"});
+        act("keyboard", "Try another code", [this] { pages_.back() = {.page = Page::friend_code}, dirty_ = true; });
+        main_button("", "Send request", [this] { busy_ = "ask", client_.ask(pages_.back().code); });
+        break;
+    case Page::sent: {
+        const auto* r = find(l.sent, at.id);
+        who(at.name, at.pic, {r ? sent_text(since(r->at)) : ""});
+        act("x", "Cancel the request", [this, id = at.id] { client_.cancel(id); });
+        break;
+    }
+    case Page::code_in:
+        slots(at.text, 4, !at.bad.empty());
+        code_keys();
+        words(at.bad.empty() ? "It has no 0, 1, O or I." : at.bad, !at.bad.empty());
+        if (at.name == "saved")
+            act("user-plus", "Create a new account", [this] { pages_.back() = {.page = Page::create}, dirty_ = true; });
+        main_button("", "Log in", [this] { send_code(); });
+        break;
+    case Page::create:
+    case Page::rename: {
+        const bool create = at.page == Page::create;
+        who(at.text, me.pic, {"This is how friends see you"}, !create && me.show_country ? me.country : "");
+        field("Your name", at.text, "Type a name");
+        if (!at.bad.empty()) words(at.bad, true);
+        else words(create ? "Pictures come later." : "Friends see it at once.");
+        main_button("", create ? "Create account" : "Save", [this] { send_name(); });
+        break;
+    }
+    case Page::made:
+        who(me.name, me.pic, {"You are online"}, me.show_country ? me.country : "");
+        section("Your friend code");
+        row("code", "a", label(me.code.substr(0, 4) + "-" + me.code.substr(std::min<std::size_t>(4, me.code.size()))) + icon("copy"), [this] {
+            SDL_SetClipboardText(view_.list.me.code.c_str());
+            host_.say("FRIEND CODE COPIED");
+        });
+        words("Share it to add friends.");
+        section("Keep your account");
+        act("key", "Recovery code", [this] { go({.page = view_.list.me.recovery ? Page::code_have : Page::code_new}); }, me.recovery ? "Made" : "Make", "16 letters and numbers");
+        words("For a new or lost device. Or later, in Account.");
+        main_button("", "Go to friends", [this] { home(0); });
+        break;
+    case Page::letters: {
+        rml_ += "<div class=\"box\" style=\"font-size: 27dp; height: 46dp; line-height: 46dp; border-color: #ff6a1f; margin: 8dp 0 6dp 0;\"><span>" + escape(at.text) +
+                "</span><span class=\"cur\">|</span></div>";
+        rml_ += "<div class=\"lt\"><div class=\"kc two\">LB</div><div class=\"l1" + std::string(at.digits ? "" : " c") + "\" id=\"l0\">ABC</div><div class=\"l1" + (at.digits ? " c" : "") +
+                "\" id=\"l1\">123</div><div class=\"kc two\">RB</div></div>";
+        auto pick = [this](const std::string& c) { c == "Delete" ? rub_out() : type(c == "Space" ? " " : c); };
+        for (const char* r : at.digits ? std::vector<const char*>{"1234567890", "-_.       "} : std::vector<const char*>{"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-_. "}) {
+            std::vector<std::string> cells;
+            for (const char* c = r; *c; ++c) cells.push_back(*c == ' ' ? "" : std::string(1, *c));
+            grid(cells, pick);
+        }
+        grid({"Delete", "Space"}, pick, " w");
+        words(std::to_string(at.text.size()) + "/" + std::to_string(kNameLength));
+        main_button("", "OK", [this] {
+            const std::string text = pages_.back().text;
+            back();
+            if (std::string* t = typed()) *t = text;
+        });
+        break;
+    }
+    }
+}
+
+void FriendsPanel::body(const net::FriendsClient::View& v) {
+    if (v.state == State::resting || v.state == State::turned_off) {
+        const std::string at = clock_in(Seconds(v.again - Clock::now()).count());
+        if (v.state == State::resting) centre("hourglass", "Back at " + at, "Today's limit is reached. It comes back by itself.");
+        else centre("hourglass", "Friends are off for now", "It comes back by itself.");
+        act("back", "Back to the menu", [this] { set_open(false, false); });
+        return words("You can still play. Friends can join by room code.");
+    }
+    if (!pages_.empty()) return page_body(v, pages_.back());
+    if (v.state == State::no_account) return no_account(v);
+    if (tab_ == 0) tab_friends(v);
+    else tab_me(v);
+    if (v.known) main_button("add-player", "Add friend", [this] { go({.page = Page::add}); });
+}
+
+void FriendsPanel::header() {
+    const auto s = view_.state;
+    const bool tabs = pages_.empty() && s != State::no_account && s != State::resting && s != State::turned_off;
+    static const std::string kTitles[] = {"", "Nickname", "Report player", "", "Account", "Recovery code", "Recovery code", "Recovery code", "Add friend", "Friend code",
+                                          "Add friend", "Request sent", "Other devices", "Remove account", "Delete account", "Blocked players", "Name", "Create account",
+                                          "Account ready", "Name"};
+    const bool made = !pages_.empty() && pages_.back().page == Page::made;
+    std::string id = tabs ? "tabs" : pages_.empty() ? "none" : "page" + std::to_string(static_cast<int>(pages_.back().page));
+    id += std::to_string(static_cast<int>(device_));
+    if (id != head_id_) {
+        head_id_ = id;
+        const bool pad = device_ == Device::pad;
+        std::string r;
+        if (tabs)
+            r = "<div class=\"kc" + std::string(pad ? " two" : "") + "\">" + (pad ? "LB" : "Q") + "</div><div class=\"pt\" id=\"t0\">" + icon("people") +
+                "</div><div class=\"pt\" id=\"t1\"><div class=\"mine\">" + face(0, " round") + "<div class=\"fdot\" id=\"fdot\"></div></div></div><div class=\"kc" +
+                (pad ? " two" : "") + "\">" + (pad ? "RB" : "E") + "</div><div id=\"fbar\"></div>";
+        else if (pages_.empty() || made)
+            r = "<div class=\"tt alone\">" + std::string(made ? "Account ready" : "Friends") + "</div>";
+        else
+            r = "<div id=\"fback\">" + (device_ == Device::touch ? icon("back") : std::string()) + "<div class=\"kc\">" + std::string(pad ? "B" : "Esc") + "</div><span>Back</span></div><div class=\"tt\">" +
+                kTitles[static_cast<std::size_t>(pages_.back().page)] + "</div>";
+        el("ft")->SetInnerRML(r);
+    }
+    if (tabs) {
+        for (int i = 0; i < 2; ++i)
+            if (Rml::Element* t = el("t" + std::to_string(i))) t->SetClass("c", i == tab_);
+        if (Rml::Element* d = el("fdot")) d->SetClass("on", s == State::online && view_.list.me.online);
+        doc_->UpdateDocument();
+        if (Rml::Element *t = el("t" + std::to_string(tab_)), *bar = el("fbar"); t && bar) { // (as wide as its tab; it slides: friends.rcss)
+            bar->SetProperty(Rml::PropertyId::Left, Rml::Property(t->GetOffsetLeft(), Rml::Unit::PX));
+            bar->SetProperty(Rml::PropertyId::Width, Rml::Property(t->GetOffsetWidth(), Rml::Unit::PX));
+        }
+    }
+}
+
+void FriendsPanel::build() {
+    // (a page about someone who is gone: closed)
+    auto listed = [](const auto& list, const std::string& id) { return std::any_of(list.begin(), list.end(), [&](const auto& x) { return x.id == id; }); };
+    if (view_.known)
+        for (std::size_t i = 0; i < pages_.size(); ++i) {
+            const At& p = pages_[i];
+            const bool about_friend = p.page == Page::friend_ || p.page == Page::nick;
+            if ((about_friend && !listed(view_.list.friends, p.id)) || (p.page == Page::request && !listed(view_.list.requests, p.id)) ||
+                (p.page == Page::sent && !listed(view_.list.sent, p.id))) {
+                pages_.resize(i);
+                break;
+            }
+        }
+    const bool out = view_.state == State::no_account;
+    std::erase_if(pages_, [&](const At& p) { return out != (p.page == Page::create || p.page == Page::code_in) && p.page != Page::letters; });
+    if (!pages_.empty() && pages_.front().page == Page::letters) pages_.clear();
+
+    const std::string id = page_id();
+    const bool same = id == page_;
+    // The place on each page kept, by what is highlighted.
+    const std::string had = same && chosen_ < static_cast<int>(spots_.size()) ? spots_[static_cast<std::size_t>(chosen_)].key : "";
+    Rml::Element* list = el("pl");
+    const float scroll = list->GetScrollTop();
+    if (!same) chosen_ = pages_.empty() ? (id[0] == 'l' ? tab_chosen_[tab_] : 0) : pages_.back().chosen;
+
+    const std::string rml_was = std::move(rml_), foot_was = std::move(foot_);
+    rml_.clear(), foot_.clear();
+    std::vector<std::pair<std::string, std::string>> parts_was = std::move(parts_shown_);
+    parts_shown_.clear(), spots_.clear();
+    body(view_);
+    if (!had.empty() && !busy_.empty() && had.starts_with("main ")) chosen_ = static_cast<int>(spots_.size()) - 1;
+    else if (!had.empty())
+        for (std::size_t i = 0; i < spots_.size(); ++i)
+            if (spots_[i].key == had) chosen_ = static_cast<int>(i);
+    chosen_ = std::clamp(chosen_, 0, std::max(0, static_cast<int>(spots_.size()) - 1));
+
+    header();
+    doc_->SetClass("two", std::count_if(spots_.begin(), spots_.end(), [](const Spot& s) { return s.foot; }) > 1);
+    doc_->SetClass("none", foot_.empty());
+    if (rml_ != rml_was || !same) {
+        for (const std::string& m : moving_)
+            if (Rml::Element* e = el(m)) e->RemoveProperty("top"), e->RemoveProperty("left"), e->RemoveProperty("opacity");
+        moving_.clear();
+        el("pi")->SetInnerRML(rml_);
+        doc_->UpdateDocument();
+        list->SetScrollTop(same ? scroll : pages_.empty() ? (id[0] == 'l' ? tab_scroll_[tab_] : 0) : pages_.back().scroll);
+        // Motion: what moved slides, what is new comes in; another page comes in whole; between the tabs nothing moves.
+        std::vector<std::pair<std::string, float>> now;
+        for (const auto& [e, key] : parts_shown_)
+            if (Rml::Element* x = el(e)) now.push_back({key, x->GetOffsetTop()});
+        const Rml::Tween ease(Rml::Tween::Cubic, Rml::Tween::Out);
+        auto slide = [&](const std::string& e, const char* side, float from, bool fade) {
+            Rml::Element* x = el(e);
+            if (!x) return;
+            const Rml::Property at(from, Rml::Unit::PX), none(0.0f, Rml::Unit::NUMBER);
+            if (from != 0) x->Animate(side, Rml::Property(0.0f, Rml::Unit::PX), kMotion, ease, 1, false, 0, &at);
+            if (fade) x->Animate("opacity", Rml::Property(1.0f, Rml::Unit::NUMBER), kMotion, ease, 1, false, 0, &none);
+            moving_.push_back(e);
+        };
+        if (same) {
+            for (std::size_t i = 0; i < parts_shown_.size() && i < now.size(); ++i) {
+                const auto w = std::find_if(was_.begin(), was_.end(), [&](const auto& x) { return x.first == now[i].first; });
+                if (w == was_.end()) slide(parts_shown_[i].first, "left", dp(20), true);
+                else if (std::abs(w->second - now[i].second) > 0.5f) slide(parts_shown_[i].first, "top", w->second - now[i].second, false);
+            }
+        } else if (!page_.empty() && !(id[0] == 'l' && page_[0] == 'l')) slide("pi", "left", id[0] == 'l' ? dp(-18) : dp(18), true);
+        moving_until_ = Clock::now() + std::chrono::milliseconds(static_cast<int>(kMotion * 1000) + 60);
+        was_ = std::move(now);
+    }
+    if (foot_ != foot_was || !same) el("pm")->SetInnerRML(foot_);
+    page_ = id;
+    show_chosen(!same || (chosen_ < static_cast<int>(spots_.size()) && spots_[static_cast<std::size_t>(chosen_)].key != had));
+}
+
+// The one highlight: on the chosen row or button, only while the panel has the keys.
+void FriendsPanel::show_chosen(bool scroll) {
+    if (!doc_) return;
+    for (std::size_t i = 0; i < spots_.size(); ++i) {
+        const Spot& s = spots_[i];
+        const bool here = focus_ && static_cast<int>(i) == chosen_;
+        if (s.grid) {
+            int near = -1; // (a row may have fewer: the nearest one with something in it)
+            for (int c = 0; c < static_cast<int>(s.parts.size()); ++c)
+                if (!s.empty[static_cast<std::size_t>(c)] && (near < 0 || std::abs(c - cell_) < std::abs(near - cell_))) near = c;
+            for (int c = 0; c < static_cast<int>(s.parts.size()); ++c)
+                if (Rml::Element* e = el("c" + std::to_string(i) + "_" + std::to_string(c))) e->SetClass("at", here && c == near);
+        } else if (Rml::Element* e = el("s" + std::to_string(i))) e->SetClass("sel", here);
+    }
+    if (!pages_.empty()) pages_.back().chosen = chosen_;
+    else if (!page_.empty() && page_[0] == 'l') tab_chosen_[tab_] = chosen_;
+    if (!scroll || !focus_ || chosen_ >= static_cast<int>(spots_.size()) || spots_[static_cast<std::size_t>(chosen_)].foot) return;
+    Rml::Element *list = el("pl"), *e = el("s" + std::to_string(chosen_));
+    if (!list || !e) return;
+    doc_->UpdateDocument();
+    const float top = e->GetOffsetTop(), end = top + e->GetOffsetHeight(), view = list->GetClientHeight();
+    if (chosen_ == 0) list->SetScrollTop(0); // (with the heading over it)
+    else if (top < list->GetScrollTop()) list->SetScrollTop(top);
+    else if (end > list->GetScrollTop() + view) list->SetScrollTop(end - view);
+}
+
+void FriendsPanel::update(float width, float height) {
+    if (!doc_) return;
+    const auto now = Clock::now();
+    if (width != width_ || height != height_) {
+        width_ = width, height_ = height, ratio_ = std::max(1.0f, height) / 720.0f;
+        square_ = width / ratio_ < 1100;
+        doc_->SetClass("sq", square_);
+        head_id_.clear(), dirty_ = true; // (the tabs' line measured again)
+    }
+    news();
+    if (!menu_) return;
+    if (!open_ && now > gone_at_) doc_->SetClass("gone", true);
+    if (const bool up = open_ && SDL_ScreenKeyboardShown(window_); up != keyboard_up_) keyboard_up_ = up, doc_->SetClass("keys", up);
+    if (client_.version() != seen_version_) seen_version_ = client_.version(), view_ = client_.view(), dirty_ = true;
+    if (now - built_at_ > std::chrono::seconds(20)) dirty_ = true; // ("5 min ago")
+    if (!moving_.empty() && now > moving_until_) {
+        for (const std::string& m : moving_)
+            if (Rml::Element* e = el(m)) e->RemoveProperty("top"), e->RemoveProperty("left"), e->RemoveProperty("opacity");
+        moving_.clear();
+    }
+    if (dirty_) {
+        dirty_ = false, built_at_ = now;
+        doc_->SetClass("pad", device_ == Device::pad), doc_->SetClass("touch", device_ == Device::touch);
+        // The button: how many friends are online, a red number for the requests waiting, its key.
+        const bool in = view_.state == State::online;
+        const auto on = std::count_if(view_.list.friends.begin(), view_.list.friends.end(), [](const auto& f) { return f.online; });
+        const std::string b = icon("people") + (in ? "<span>" + std::to_string(on) + "</span>" : "") +
+                              (in && !view_.list.requests.empty() ? "<span class=\"bdg\">" + std::to_string(view_.list.requests.size()) + "</span>" : "") +
+                              "<span class=\"kc\">" + (device_ == Device::pad ? "X" : "F") + "</span>";
+        if (b != button_rml_) button_rml_ = b, el("fw")->SetInnerRML(b);
+        if (open_) build();
+    }
+    if (holding_) {
+        const double s = Seconds(now - hold_from_).count();
+        if (Rml::Element* e = el("fhold")) { // (its front straight; round only where it meets the button's round end)
+            const float w = kHoldRound + (kHoldWidth - kHoldRound) * static_cast<float>(std::clamp(s / kHoldToDelete, 0.0, 1.0));
+            const std::string end = std::to_string(std::max(0.0f, w - (kHoldWidth - kHoldRound))) + "dp";
+            e->SetProperty("width", std::to_string(w) + "dp");
+            e->SetProperty("border-top-right-radius", end), e->SetProperty("border-bottom-right-radius", end);
+        }
+        if (s >= kHoldToDelete) hold(false), busy_ = "delete", client_.delete_account();
+    }
+}
+
+// ---- The lobby's answers ----
+
+void FriendsPanel::news() {
+    while (const auto a = client_.next_answer()) answer(*a);
+    while (const auto n = client_.next_notice())
+        host_.say(upper(n->name) + (n->kind == net::FriendsList::Notice::Kind::new_friend ? " IS YOUR FRIEND NOW" : " WANTS TO BE YOUR FRIEND"));
+}
+
+std::string FriendsPanel::error_text(const net::FriendsClient::Answer& a) const {
+    const std::string& w = a.why;
+    if (w == "wait") return wait_text(a.wait);
+    if (w == "name") return "Please choose another name.";
+    if (w == "code") return a.to == "enter" ? "Wrong code. Check it and try again." : "No player has this code.";
+    if (w == "own") return "That is your own code.";
+    if (w == "friend") return "You are friends already.";
+    if (w == "blocked") return "You blocked this player.";
+    if (w == "asked") return "They have not answered yet.";
+    if (w == "friends") return "Your friends list is full.";
+    if (w == "theirs") return "Their friends list is full.";
+    if (w == "full") return a.to == "ask" ? "20 requests are waiting already." : "The list is full.";
+    if (w == "who") return "That player is gone.";
+    if (w == "nologin") return "Make a recovery code first.";
+    if (w == "file") return "The account's file can't be written.";
+    if (w == "rest") return "Today's limit is reached. Try tomorrow.";
+    if (w == "off") return "Friends are off for now.";
+    if (w == "connection") return "No connection. Try again.";
+    return "It didn't work. Try again.";
+}
+
+void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
+    if (busy_ == a.to) busy_.clear();
+    dirty_ = true;
+    view_ = client_.view(), seen_version_ = client_.version();
+    At* top = pages_.empty() ? nullptr : &pages_.back();
+    const auto on = [&](Page p) { return top && top->page == p; };
+    if (!a.why.empty()) {
+        const std::string text = error_text(a);
+        if (a.to == "blocked" && on(Page::blocked)) return;
+        if ((a.to == "find" && on(Page::friend_code)) || (a.to == "enter" && on(Page::code_in)) || (a.to == "create" && on(Page::create)) ||
+            (a.to == "set" && on(Page::rename))) {
+            top->bad = text;
+        } else {
+            if (a.to == "recovery" && on(Page::code_new) && top->code.empty()) pages_.pop_back(); // (nothing to show)
+            host_.say(upper(text));
+        }
+        return;
+    }
+    if (a.to == "create") pages_ = {At{.page = Page::made}}, tab_ = 0;
+    else if (a.to == "enter" || a.to == "back") home(0), host_.say("LOGGED IN" + (view_.list.me.name.empty() ? std::string() : " AS " + upper(view_.list.me.name)));
+    else if (a.to == "leave") home(0), host_.say("LOGGED OUT");
+    else if (a.to == "forget") home(0), host_.say("ACCOUNT REMOVED FROM THIS DEVICE");
+    else if (a.to == "delete") home(0), host_.say("ACCOUNT DELETED");
+    else if (a.to == "others") host_.say("OTHER DEVICES LOGGED OUT"), on(Page::others) ? back() : void();
+    else if (a.to == "find" && on(Page::friend_code)) *top = At{.page = Page::found, .name = a.name, .code = a.code, .pic = a.pic}, chosen_ = 99; // (on the button)
+    else if (a.to == "ask") {
+        host_.say(on(Page::found) ? "REQUEST SENT TO " + upper(top->name) : "REQUEST SENT");
+        if (on(Page::found)) back();
+    } else if (a.to == "recovery" && on(Page::code_new)) top->code = a.code;
+    else if (a.to == "blocked") {
+        if (on(Page::account)) go({.page = Page::blocked, .players = a.players});
+        else if (on(Page::blocked)) top->players = a.players;
+    } else if (a.to == "unblock" && on(Page::blocked)) client_.blocked();
+    else if (a.to == "nick") host_.say("NICKNAME SAVED"), on(Page::nick) ? back() : void();
+    else if (a.to == "set" && on(Page::rename)) host_.say("NAME SAVED"), back();
+    else if (a.to == "report") {
+        const bool block = top && top->on;
+        host_.say(block ? "REPORT SENT, PLAYER BLOCKED" : "REPORT SENT");
+        if (on(Page::report)) block ? home(0) : back();
+    }
+}
+
+void FriendsPanel::send_name() {
+    At& at = pages_.back();
+    at.text = clean_friend_name(at.text, true), dirty_ = true;
+    if (at.text.empty()) return host_.say("TYPE A NAME FIRST"), choose(0);
+    at.bad.clear();
+    if (at.page == Page::create) return busy_ = "create", client_.create(at.text, 0);
+    net::Json j = net::Json::object();
+    j.set("name", at.text);
+    busy_ = "set", client_.set(std::move(j));
+}
+
+void FriendsPanel::send_code() {
+    At& at = pages_.back();
+    const bool in = at.page == Page::code_in;
+    const std::size_t n = in ? kRecoveryCode : kFriendCode;
+    if (at.text.size() < n) return host_.say("TYPE ALL " + std::to_string(n) + " FIRST");
+    at.bad.clear(), dirty_ = true;
+    if (in) busy_ = "enter", client_.enter(at.text);
+    else busy_ = "find", client_.find(at.text);
+}
+
+// ---- Going from page to page ----
+
+void FriendsPanel::go(At at) {
+    if (!pages_.empty()) pages_.back().scroll = el("pl")->GetScrollTop();
+    else if (!page_.empty() && page_[0] == 'l') tab_scroll_[tab_] = el("pl")->GetScrollTop();
+    busy_.clear(), field_tapped_ = false;
+    const bool make = at.page == Page::code_new;
+    pages_.push_back(std::move(at));
+    if (make) client_.recovery();
+    dirty_ = true;
+}
+
+void FriendsPanel::back() {
+    busy_.clear(), field_tapped_ = false;
+    hold(false);
+    if (pages_.empty()) return set_open(false, false);
+    if (pages_.back().page == Page::made) return home(0);
+    pages_.pop_back();
+    dirty_ = true;
+}
+
+void FriendsPanel::home(int tab) {
+    pages_.clear(), busy_.clear(), field_tapped_ = false;
+    hold(false);
+    tab_ = tab, tab_chosen_[tab] = 0, tab_scroll_[tab] = 0;
+    dirty_ = true;
+}
+
+void FriendsPanel::next_tab(int d) {
+    if (page_.empty() || page_[0] != 'l' || !pages_.empty()) return;
+    tab_scroll_[tab_] = el("pl")->GetScrollTop();
+    tab_ = (tab_ + d + 2) % 2, dirty_ = true;
+}
+
+void FriendsPanel::choose(int i, bool from_pointer) {
+    if (i < 0 || i >= static_cast<int>(spots_.size()) || (i == chosen_ && focus_)) return;
+    const bool field = on_field();
+    chosen_ = i;
+    if (!spots_[static_cast<std::size_t>(i)].field) field_tapped_ = false;
+    if (field != on_field()) dirty_ = true; // (its cursor)
+    show_chosen(!from_pointer);
+}
+
+void FriendsPanel::move(int d) {
+    const int n = static_cast<int>(spots_.size());
+    if (n) choose((chosen_ + d + n) % n);
+}
+
+// Left / Right: along a grid; else left is back to the menu, the panel staying open.
+void FriendsPanel::across(int d) {
+    if (chosen_ < static_cast<int>(spots_.size()) && spots_[static_cast<std::size_t>(chosen_)].grid) {
+        const Spot& s = spots_[static_cast<std::size_t>(chosen_)];
+        const int n = static_cast<int>(s.parts.size());
+        cell_ = std::min(cell_, n - 1);
+        do cell_ = (cell_ + d + n) % n;
+        while (s.empty[static_cast<std::size_t>(cell_)]);
+        show_chosen(false);
+    } else if (d < 0) focus(false);
+}
+
+void FriendsPanel::press_chosen() {
+    if (chosen_ >= static_cast<int>(spots_.size())) return;
+    const Spot& s = spots_[static_cast<std::size_t>(chosen_)];
+    if (s.hold) return hold(true);
+    if (s.foot && !busy_.empty()) return;
+    std::function<void()> f = s.press;
+    if (s.grid) {
+        int near = -1;
+        for (int c = 0; c < static_cast<int>(s.parts.size()); ++c)
+            if (!s.empty[static_cast<std::size_t>(c)] && (near < 0 || std::abs(c - cell_) < std::abs(near - cell_))) near = c;
+        if (near >= 0) f = s.parts[static_cast<std::size_t>(near)];
+    }
+    if (f) f(), dirty_ = true; // (a copy: it may make the page again)
+}
+
+void FriendsPanel::hold(bool on) {
+    if (on == holding_ || (on && !busy_.empty())) return;
+    holding_ = on, hold_from_ = Clock::now();
+    if (Rml::Element* e = el("fhold"); e && !on) e->SetProperty("width", "0");
+}
+
+// ---- Typing ----
+
+bool FriendsPanel::typing_code() const { return !pages_.empty() && (pages_.back().page == Page::friend_code || pages_.back().page == Page::code_in); }
+
+bool FriendsPanel::on_field() const { return focus_ && chosen_ < static_cast<int>(spots_.size()) && spots_[static_cast<std::size_t>(chosen_)].field; }
+
+std::string* FriendsPanel::typed() {
+    if (pages_.empty()) return nullptr;
+    switch (pages_.back().page) {
+    case Page::nick: case Page::rename: case Page::create: case Page::letters: case Page::friend_code: case Page::code_in: return &pages_.back().text;
+    default: return nullptr;
+    }
+}
+
+bool FriendsPanel::wants_text() const {
+    if (!focused() || device_ == Device::pad) return false;
+    if (device_ == Device::touch) return (on_field() && field_tapped_) || (typing_code() && SDL_HasScreenKeyboardSupport());
+    return on_field() || (!pages_.empty() && pages_.back().page == Page::letters);
+}
+
+bool FriendsPanel::wants_code() const { return typing_code(); }
+
+void FriendsPanel::type(const std::string& s) {
+    std::string* t = typed();
+    if (!t || !busy_.empty()) return;
+    if (typing_code()) {
+        const std::size_t n = pages_.back().page == Page::code_in ? kRecoveryCode : kFriendCode;
+        for (const char c : upper(s))
+            if (t->size() < n && std::string_view(kCodeLetters).find(c) != std::string_view::npos) *t += c;
+        if (t->size() == n) choose(static_cast<int>(spots_.size()) - 1); // (whole: on to the button)
+    } else {
+        const std::string full = clean_friend_name(*t + s, false);
+        if (full == *t && t->size() >= kNameLength) host_.say("A NAME CAN'T BE LONGER");
+        *t = full;
+    }
+    pages_.back().bad.clear(), dirty_ = true;
+}
+
+void FriendsPanel::rub_out() {
+    std::string* t = typed();
+    if (!t || t->empty() || !busy_.empty()) return;
+    t->pop_back();
+    pages_.back().bad.clear(), dirty_ = true;
+}
+
+void FriendsPanel::paste() {
+    if (char* clip = SDL_GetClipboardText()) {
+        type(std::string(clip).substr(0, 200));
+        SDL_free(clip);
+    }
+}
+
+// ---- Events ----
+
+bool FriendsPanel::key(const SDL_KeyboardEvent& k) {
+    const bool letters = !pages_.empty() && pages_.back().page == Page::letters;
+    const bool typing = on_field() || letters || typing_code();
+    if (typing) {
+        if (k.scancode == SDL_SCANCODE_BACKSPACE) return rub_out(), true;
+        if ((k.mod & SDL_KMOD_CTRL) && k.key == SDLK_V) return paste(), true;
+        // (a code: from the keys themselves, unless the system's text input types it)
+        if (typing_code() && !wants_text() && !(k.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) && k.key > 32 && k.key < 127) return type(std::string(1, static_cast<char>(k.key))), true;
+    }
+    switch (k.scancode) {
+    case SDL_SCANCODE_UP: move(-1); break;
+    case SDL_SCANCODE_DOWN: move(+1); break;
+    case SDL_SCANCODE_LEFT: across(-1); break;
+    case SDL_SCANCODE_RIGHT: across(+1); break;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER:
+        if (!k.repeat) press_chosen();
+        break;
+    case SDL_SCANCODE_SPACE:
+        if (!k.repeat && !typing) press_chosen();
+        break;
+    case SDL_SCANCODE_ESCAPE:
+        if (!k.repeat) back();
+        break;
+    case SDL_SCANCODE_BACKSPACE:
+        if (!k.repeat) back();
+        break;
+    case SDL_SCANCODE_Q:
+    case SDL_SCANCODE_E:
+        if (!k.repeat && !typing) next_tab(k.scancode == SDL_SCANCODE_Q ? -1 : +1);
+        break;
+    case SDL_SCANCODE_F:
+        if (!k.repeat && !typing) set_open(false, false);
+        break;
+    default: break;
+    }
+    return true;
+}
+
+bool FriendsPanel::button(int b) {
+    const bool letters = !pages_.empty() && pages_.back().page == Page::letters;
+    switch (b) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: move(-1); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: move(+1); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: across(-1); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: across(+1); break;
+    case SDL_GAMEPAD_BUTTON_SOUTH: press_chosen(); break;
+    case SDL_GAMEPAD_BUTTON_EAST: back(); break;
+    case SDL_GAMEPAD_BUTTON_NORTH: rub_out(); break;
+    case SDL_GAMEPAD_BUTTON_WEST: set_open(false, false); break;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+        if (letters) pages_.back().digits = !pages_.back().digits, dirty_ = true;
+        else next_tab(b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? -1 : +1);
+        break;
+    default: return false; // (Start, Back, Guide: the menu closes)
+    }
+    return true;
+}
+
+std::string FriendsPanel::hit() const {
+    for (Rml::Element* e = ctx_->GetHoverElement(); e; e = e->GetParentNode()) {
+        if (e->GetOwnerDocument() != doc_) return "";
+        const std::string& id = e->GetId();
+        if (id == "fw" || id == "fback" || id == "t0" || id == "t1" || id == "l0" || id == "l1") return id;
+        if (id == "fl") return "panel";
+        if (id.size() < 2 || (id[0] != 's' && id[0] != 'b' && id[0] != 'c') || !std::isdigit(static_cast<unsigned char>(id[1]))) continue;
+        const std::size_t i = static_cast<std::size_t>(std::atoi(id.c_str() + 1));
+        if (i >= spots_.size()) return "panel";
+        const auto part = id.find('_');
+        return id.substr(0, 1) + (part == std::string::npos ? "" : id.substr(part + 1)) + ":" + spots_[i].key;
+    }
+    return "";
+}
+
+// What was pressed, wherever it is now.
+void FriendsPanel::click(const std::string& what) {
+    if (what == "fw") return set_open(!open_, !open_);
+    if (what == "fback") return back();
+    if (what == "t0" || what == "t1") return next_tab(what[1] - '0' - tab_);
+    if (what == "l0" || what == "l1") {
+        if (!pages_.empty()) pages_.back().digits = what == "l1", dirty_ = true;
+        return;
+    }
+    const auto colon = what.find(':');
+    if (colon == std::string::npos) return;
+    const std::string key = what.substr(colon + 1);
+    for (std::size_t i = 0; i < spots_.size(); ++i) {
+        if (spots_[i].key != key) continue;
+        choose(static_cast<int>(i), true);
+        if (what[0] == 's') {
+            if (!spots_[i].hold && !spots_[i].grid) press_chosen();
+        } else if (const std::size_t part = static_cast<std::size_t>(std::atoi(what.c_str() + 1)); part < spots_[i].parts.size()) {
+            const auto f = spots_[i].parts[part];
+            f(), dirty_ = true;
+        }
+        return;
+    }
+}
+
+bool FriendsPanel::event(const SDL_Event& e, bool page_types, bool right_free) {
+    if (!doc_ || !menu_) return false;
+    auto from = [&](Device d) {
+        if (d != device_) device_ = d, dirty_ = true;
+    };
+    const auto stick = [](int v) { return v < -16000 ? -1 : v > 16000 ? 1 : 0; };
+    switch (e.type) {
+    case SDL_EVENT_KEY_DOWN:
+        from(Device::keys), moved_ = false;
+        if (focused()) return key(e.key);
+        if (e.key.scancode == SDL_SCANCODE_F && !e.key.repeat && !page_types && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) return set_open(true, true), true;
+        if (e.key.scancode == SDL_SCANCODE_RIGHT && open_ && right_free) return focus(true), true;
+        return false;
+    case SDL_EVENT_KEY_UP:
+        if (e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER || e.key.scancode == SDL_SCANCODE_SPACE) hold(false);
+        return false;
+    case SDL_EVENT_TEXT_INPUT:
+        if (!focused()) return false;
+        if (wants_text()) type(e.text.text);
+        return true;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        from(Device::pad), moved_ = false;
+        if (focused()) return button(e.gbutton.button);
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) return set_open(true, true), true;
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT && open_ && right_free) return focus(true), true;
+        return false;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) hold(false);
+        return false;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        const int d = stick(e.gaxis.value);
+        int* was = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ? &stick_x_ : e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY ? &stick_y_ : nullptr;
+        if (!was) return focused();
+        const bool edge = d && d != *was;
+        *was = d;
+        if (edge) from(Device::pad), moved_ = false;
+        if (!focused()) {
+            if (!(edge && was == &stick_x_ && d > 0 && open_ && right_free)) return false;
+            return focus(true), true;
+        }
+        if (edge) was == &stick_x_ ? across(d) : move(d);
+        return true;
+    }
+    case SDL_EVENT_MOUSE_MOTION: {
+        from(e.motion.which == SDL_TOUCH_MOUSEID ? Device::touch : Device::keys);
+        const float d = SDL_GetWindowPixelDensity(window_), y = e.motion.y * d;
+        ctx_->ProcessMouseMove(static_cast<int>(e.motion.x * d), static_cast<int>(y), 0);
+        moved_ = true;
+        if (pointer_down_ && device_ == Device::touch && (dragging_ || std::abs(y - drag_y_) > dp(8))) { // (a finger drags the list)
+            dragging_ = true, pressed_.clear();
+            el("pl")->SetScrollTop(drag_scroll_ + drag_y_ - y);
+            return true;
+        }
+        const std::string at = hit();
+        // (a round button under the pointer: darker)
+        for (std::size_t i = 0; i < spots_.size(); ++i)
+            for (std::size_t p = 0; p < spots_[i].parts.size() && !spots_[i].grid; ++p)
+                if (Rml::Element* b = el("b" + std::to_string(i) + "_" + std::to_string(p))) b->SetClass("at", at == "b" + std::to_string(p) + ":" + spots_[i].key);
+        if (const auto colon = at.find(':'); colon != std::string::npos && open_ && !holding_)
+            for (std::size_t i = 0; i < spots_.size(); ++i)
+                if (spots_[i].key == at.substr(colon + 1)) {
+                    if (at[0] == 'c' && !spots_[i].empty[static_cast<std::size_t>(std::atoi(at.c_str() + 1))]) {
+                        if (const int c = std::atoi(at.c_str() + 1); c != cell_) cell_ = c, chosen_ = static_cast<int>(i), show_chosen(false);
+                    }
+                    choose(static_cast<int>(i), true);
+                    focus(true);
+                    break;
+                }
+        return !at.empty();
+    }
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+        from(e.button.which == SDL_TOUCH_MOUSEID ? Device::touch : Device::keys);
+        if (e.button.button == SDL_BUTTON_RIGHT && focused()) return back(), true;
+        const std::string at = hit();
+        if (at.empty() || e.button.button != SDL_BUTTON_LEFT) return false;
+        ctx_->ProcessMouseButtonDown(0, 0); // (the scroll bar)
+        pressed_ = at, pointer_down_ = true, dragging_ = false;
+        drag_y_ = e.button.y * SDL_GetWindowPixelDensity(window_), drag_scroll_ = el("pl")->GetScrollTop();
+        if (open_ && at != "fw") focus(true);
+        for (std::size_t i = 0; i < spots_.size(); ++i)
+            if (spots_[i].hold && at == "s:" + spots_[i].key) choose(static_cast<int>(i), true), hold(true);
+        return true;
+    }
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+        if (!pointer_down_ || e.button.button != SDL_BUTTON_LEFT) return false;
+        ctx_->ProcessMouseButtonUp(0, 0);
+        pointer_down_ = false;
+        hold(false);
+        const std::string what = std::exchange(pressed_, "");
+        if (!dragging_ && !what.empty() && hit() == what) click(what);
+        dragging_ = false;
+        return true;
+    }
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (hit().empty()) return false;
+        ctx_->ProcessMouseWheel(-e.wheel.y, 0);
+        return true;
+    default: return false;
+    }
+}
+
+} // namespace ui

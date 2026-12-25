@@ -217,6 +217,7 @@ div { display: block; }
 .row.info.metered .value { color: #ffffff; }
 
 #note {
+	transition: opacity 0.15s;
 	margin-top: 8dp;
 	height: 80dp;
 	line-height: 20dp;
@@ -352,3 +353,8 @@ div { display: block; }
 .row .meter .seg.g { decorator: none; background-color: #45b845; }
 .row .meter .seg.y { decorator: none; background-color: #ffcf3a; }
 .row .meter .seg.r { decorator: none; background-color: #e83a2a; }
+/* The friends panel (friends.rcss) has the highlight: no help for a row here; and in a 4:3 window it lies over the
+   picture beside the rows (the ring, a QR code). */
+.elsewhere #note { opacity: 0; }
+#qrbox { transition: opacity 0.18s; }
+.beside #qrbox { opacity: 0; }

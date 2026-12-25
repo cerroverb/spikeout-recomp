@@ -8,7 +8,7 @@ class RenderInterface_SDL_GPU : public Rml::RenderInterface {
 public:
 	RenderInterface_SDL_GPU(SDL_GPUDevice* device, SDL_Window* window);
 	void Shutdown();
-	void BeginFrame(SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* swapchain_texture, uint32_t width, uint32_t height);
+	void BeginFrame(SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* swapchain_texture, uint32_t width, uint32_t height, bool smooth = false);
 	void EndFrame();
 	Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices, Rml::Span<const int> indices) override;
 	void ReleaseGeometry(Rml::CompiledGeometryHandle geometry) override;
@@ -28,6 +28,16 @@ private:
 	SDL_GPUSampler* linear_sampler;
 	SDL_GPUCommandBuffer* command_buffer;
 	SDL_GPUTexture* swapchain_texture;
+	// spikeout-recomp: smooth edges (see README.md)
+	SDL_GPUGraphicsPipeline* smooth_texture_pipeline = nullptr;
+	SDL_GPUGraphicsPipeline* smooth_color_pipeline = nullptr;
+	SDL_GPUTexture* layer_samples = nullptr;
+	SDL_GPUTexture* layer = nullptr;
+	Rml::CompiledGeometryHandle layer_quad = 0;
+	uint32_t layer_width = 0, layer_height = 0;
+	bool smooth = false, layer_clear = false;
+	bool MakeLayer();
+	void ReleaseLayer();
 	uint32_t swapchain_width;
 	uint32_t swapchain_height;
 	SDL_GPURenderPass* render_pass;

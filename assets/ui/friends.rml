@@ -1,0 +1,15 @@
+<rml>
+<!-- The friends button and its panel over the menu: filled in by ui::FriendsPanel (src/ui/friends_panel.cpp). -->
+<head>
+	<title>Friends</title>
+</head>
+<body>
+	<div id="fshade"><div id="fsoft"></div><div id="fsolid"></div></div>
+	<div id="fl">
+		<div id="ft"></div>
+		<div id="pl"><div id="pi"></div></div>
+		<div id="pm"></div>
+	</div>
+	<div id="fw"></div>
+</body>
+</rml>

@@ -3231,6 +3231,9 @@ int main(int argc, char** argv) {
         SDL_DestroySurface(icon);
     }
     if (settings.fullscreen && !test_run) SDL_SetWindowFullscreen(window, true);
+    // (tests: SPIKEOUT_TEST_WINDOW=WxH, the menu's pictures in another shape)
+    if (int w = 0, h = 0; test_run && std::getenv("SPIKEOUT_TEST_WINDOW") && std::sscanf(std::getenv("SPIKEOUT_TEST_WINDOW"), "%dx%d", &w, &h) == 2)
+        SDL_SetWindowSize(window, w, h);
 
     // Shown through the GPU (Vulkan, Direct3D 12, Metal) when there is one SDL can use, otherwise through SDL's 2D
     // renderer. Opened now, before the start's first screen, and the window's for its whole life: the start's screens
@@ -3456,6 +3459,18 @@ int main(int argc, char** argv) {
     }
 
     Shared shared;
+#ifdef SPIKEOUT_GPU
+    if (friends && menu_ready)
+        menu.set_friends(*friends, {.say = [&](const std::string& text) { shared.say(text, 4); },
+                                    .player_name = [&] { return settings.player_name; },
+                                    .save_code = [](const std::string& code) -> std::string {
+                                        const std::string name = "spikeout-recovery-code.txt";
+                                        std::ofstream f(tools::net_record::u8path(tools::data_folder() + name));
+                                        f << "Spikeout recovery code: " << code << "\nLogs in to your account. Never share it.\n";
+                                        f.close();
+                                        return f ? name : "";
+                                    }});
+#endif
     if (!last_crash.empty()) shared.say("THE LAST RUN CRASHED: ESC > GAME > REPORT A PROBLEM", 12);
     // (the problem saver and the watchdog, from the start on: their counts from here; none once `shared` is gone)
     report_shared = &shared;
@@ -6732,13 +6747,17 @@ int main(int argc, char** argv) {
 
     // Tests: SPIKEOUT_MENU_KEYS=esc,down,enter,... presses these keys (esc,
     // up, down, left, right, enter, or SDL key names) a quarter of a second
-    // apart, from the game's frame 300.
-    std::vector<SDL_Scancode> test_keys;
+    // apart, from the game's frame 300. pad:NAME: a controller's button
+    // (SDL's names: pad:a, pad:dpdown, pad:leftshoulder), for the menu.
+    std::vector<int> test_keys; // (a button: kTestPad more)
+    constexpr int kTestPad = 1000;
     if (const char* keys = std::getenv("SPIKEOUT_MENU_KEYS")) {
         std::string list = keys;
         for (size_t at = 0; at <= list.size();) {
             const size_t comma = std::min(list.find(',', at), list.size());
             const std::string name = list.substr(at, comma - at);
+            if (name.starts_with("pad:"))
+                if (const auto b = SDL_GetGamepadButtonFromString(name.c_str() + 4); b != SDL_GAMEPAD_BUTTON_INVALID) test_keys.push_back(kTestPad + b);
             const SDL_Scancode sc = name == "esc" ? SDL_SCANCODE_ESCAPE
                                     : name == "enter" ? SDL_SCANCODE_RETURN
                                                       : SDL_GetScancodeFromName(name.c_str());
@@ -7000,10 +7019,15 @@ int main(int argc, char** argv) {
         if (test_key < test_keys.size() && (test_key_ready || shown_number[shared.netplay ? shared.local : 0] >= 300) && std::chrono::steady_clock::now() >= test_key_due) {
             test_key_ready = true;
             SDL_Event key{};
-            key.type = SDL_EVENT_KEY_DOWN;
-            key.key.scancode = test_keys[test_key++];
-            key.key.key = SDL_GetKeyFromScancode(key.key.scancode, SDL_KMOD_NONE, false);
-            key.key.down = true;
+            if (const int k = test_keys[test_key++]; k >= kTestPad) {
+                key.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                key.gbutton.button = static_cast<Uint8>(k - kTestPad), key.gbutton.down = true;
+            } else {
+                key.type = SDL_EVENT_KEY_DOWN;
+                key.key.scancode = static_cast<SDL_Scancode>(k);
+                key.key.key = SDL_GetKeyFromScancode(key.key.scancode, SDL_KMOD_NONE, false);
+                key.key.down = true;
+            }
             SDL_PushEvent(&key);
             test_key_due = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
         }
@@ -8024,6 +8048,10 @@ int main(int argc, char** argv) {
             }
         }
         lap("the room, the lobby");
+        if (net::LobbyClient::available() && net::LobbyClient::take_name_refused()) shared.say("PLEASE CHOOSE ANOTHER PLAYER NAME", 6);
+#ifdef SPIKEOUT_GPU
+        menu.friends_news();
+#endif
         if (friends) { // (asked only for what changed: the connection's thread is never waited for)
             // (what the friends see: nothing at the title or in the demo, nor while watching a room)
             const int stage = shared.room_stage.load();

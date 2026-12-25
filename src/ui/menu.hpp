@@ -7,6 +7,8 @@
 // Left / Right, Enter and Delete do; a capture mode for binding keys.
 #pragma once
 
+#include "ui/friends_panel.hpp"
+
 #include <SDL3/SDL.h>
 
 #include <cstddef>
@@ -168,6 +170,9 @@ public:
     // Lets go of RmlUi and what it holds on the device (before the device goes).
     void shutdown();
     const std::string& error() const { return error_; }
+    // The friends button and its panel, shown with the menu (none: neither). Before the first open, after init.
+    void set_friends(net::FriendsClient& client, FriendsHost host);
+    void friends_news() { if (friends_) friends_->news(); } // (each loop: its notices with the menu closed)
     void set_footer(const std::string& text); // the small line at the bottom (version)
     // The frame rate in the top right corner, shown with the menu closed
     // too (empty: none).
@@ -252,6 +257,11 @@ private:
     void show_side();
     bool side_on_ = false;
     std::string side_fx_rml_;
+    std::unique_ptr<FriendsPanel> friends_;
+    bool highlighted() const { return !(friends_ && friends_->focused()); } // (one highlight: the panel's while it has the keys)
+    void friends_focus(); // (it took the keys or gave them back, opened or closed)
+    void text_input();    // SDL's text input on or off, as what has the keys needs it
+    bool text_input_code_ = false;
     void show_corner();   // the corner page shown while either is
     std::vector<MenuPage> stack_;
     std::vector<int> selected_stack_;

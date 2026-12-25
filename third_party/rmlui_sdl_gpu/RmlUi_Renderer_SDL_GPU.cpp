@@ -90,6 +90,60 @@ static SDL_GPUShader* CreateShaderFromMemory(SDL_GPUDevice* device, ShaderType t
 	return sdl_shader;
 }
 
+// spikeout-recomp: the layer the shapes are drawn into with 4 samples a pixel, clear at first, then laid over the window's
+// picture (every colour here is premultiplied, so that gives what drawing straight over it would).
+static constexpr SDL_GPUTextureFormat kLayerFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+static constexpr SDL_GPUSampleCount kSamples = SDL_GPU_SAMPLECOUNT_4;
+
+void RenderInterface_SDL_GPU::ReleaseLayer()
+{
+	if (layer_samples)
+		SDL_ReleaseGPUTexture(device, layer_samples);
+	if (layer)
+		SDL_ReleaseGPUTexture(device, layer);
+	layer_samples = layer = nullptr;
+	layer_width = layer_height = 0;
+	if (layer_quad)
+		ReleaseGeometry(layer_quad);
+	layer_quad = 0;
+}
+
+bool RenderInterface_SDL_GPU::MakeLayer()
+{
+	if (!smooth_texture_pipeline || !smooth_color_pipeline)
+		return false;
+	if (layer && layer_width == swapchain_width && layer_height == swapchain_height)
+		return true;
+	ReleaseLayer();
+	SDL_GPUTextureCreateInfo info{};
+	info.type = SDL_GPU_TEXTURETYPE_2D;
+	info.format = kLayerFormat;
+	info.width = swapchain_width;
+	info.height = swapchain_height;
+	info.layer_count_or_depth = 1;
+	info.num_levels = 1;
+	info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+	info.sample_count = kSamples;
+	layer_samples = SDL_CreateGPUTexture(device, &info);
+	info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+	info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+	layer = SDL_CreateGPUTexture(device, &info);
+	const float w = static_cast<float>(swapchain_width), h = static_cast<float>(swapchain_height);
+	const ColourbPremultiplied white(255, 255, 255, 255);
+	const Vertex vertices[4] = {{{0, 0}, white, {0, 0}}, {{w, 0}, white, {1, 0}}, {{w, h}, white, {1, 1}}, {{0, h}, white, {0, 1}}};
+	const int indices[6] = {0, 1, 2, 0, 2, 3};
+	layer_quad = CompileGeometry({vertices, 4}, {indices, 6});
+	if (!layer_samples || !layer || !layer_quad)
+	{
+		Log::Message(Log::LT_WARNING, "No smooth edges: %s", SDL_GetError());
+		ReleaseLayer();
+		return false;
+	}
+	layer_width = swapchain_width;
+	layer_height = swapchain_height;
+	return true;
+}
+
 void RenderInterface_SDL_GPU::CreatePipelines()
 {
 	SDL_GPUShader* color_shader = CreateShaderFromMemory(device, ShaderTypeColor);
@@ -147,6 +201,16 @@ void RenderInterface_SDL_GPU::CreatePipelines()
 		RMLUI_ERROR;
 	}
 
+	// spikeout-recomp: the same two for the smooth layer (none if the GPU can't: drawn straight to the window)
+	if (SDL_GPUTextureSupportsSampleCount(device, kLayerFormat, kSamples))
+	{
+		target.format = kLayerFormat;
+		info.multisample_state.sample_count = kSamples;
+		smooth_texture_pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+		info.fragment_shader = color_shader;
+		smooth_color_pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+	}
+
 	SDL_ReleaseGPUShader(device, color_shader);
 	SDL_ReleaseGPUShader(device, texture_shader);
 	SDL_ReleaseGPUShader(device, vert_shader);
@@ -174,6 +238,7 @@ RenderInterface_SDL_GPU::RenderInterface_SDL_GPU(SDL_GPUDevice* device, SDL_Wind
 
 void RenderInterface_SDL_GPU::Shutdown()
 {
+	ReleaseLayer();
 	for (Rml::UniquePtr<Command>& command : commands)
 	{
 		command->Update(*this);
@@ -186,15 +251,21 @@ void RenderInterface_SDL_GPU::Shutdown()
 	SDL_ReleaseGPUSampler(device, linear_sampler);
 	SDL_ReleaseGPUGraphicsPipeline(device, color_pipeline);
 	SDL_ReleaseGPUGraphicsPipeline(device, texture_pipeline);
+	if (smooth_color_pipeline)
+		SDL_ReleaseGPUGraphicsPipeline(device, smooth_color_pipeline);
+	if (smooth_texture_pipeline)
+		SDL_ReleaseGPUGraphicsPipeline(device, smooth_texture_pipeline);
 }
 
-void RenderInterface_SDL_GPU::BeginFrame(SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* swapchain_texture, uint32_t width, uint32_t height)
+void RenderInterface_SDL_GPU::BeginFrame(SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* swapchain_texture, uint32_t width, uint32_t height, bool smooth)
 {
 	this->command_buffer = command_buffer;
 	this->swapchain_texture = swapchain_texture;
 	swapchain_width = width;
 	swapchain_height = height;
 	proj = Matrix4f::ProjectOrtho(0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, -10'000.f, 10'000.f);
+	this->smooth = smooth && MakeLayer();
+	layer_clear = true;
 	SetTransform(nullptr);
 	EnableScissorRegion(false);
 }
@@ -206,6 +277,30 @@ void RenderInterface_SDL_GPU::EndFrame()
 		command->Update(*this);
 	}
 	commands.clear();
+
+	if (smooth && !layer_clear) // (something was drawn into the layer)
+	{
+		if (render_pass)
+			SDL_EndGPURenderPass(render_pass);
+		if (copy_pass)
+			SDL_EndGPUCopyPass(copy_pass);
+		copy_pass = nullptr;
+		// (the samples of each pixel made one, then the layer over the window's picture)
+		SDL_GPUColorTargetInfo color_info{};
+		color_info.texture = layer_samples;
+		color_info.load_op = SDL_GPU_LOADOP_LOAD;
+		color_info.store_op = SDL_GPU_STOREOP_RESOLVE;
+		color_info.resolve_texture = layer;
+		color_info.cycle_resolve_texture = true;
+		render_pass = SDL_BeginGPURenderPass(command_buffer, &color_info, 1, nullptr);
+		if (render_pass)
+			SDL_EndGPURenderPass(render_pass);
+		render_pass = nullptr;
+		smooth = false;
+		transform = proj;
+		scissor = {0, 0, static_cast<int>(swapchain_width), static_cast<int>(swapchain_height)};
+		RenderGeometryCommand(layer_quad, Vector2f(0, 0), reinterpret_cast<TextureHandle>(layer)).Update(*this);
+	}
 
 	if (copy_pass)
 	{
@@ -254,6 +349,16 @@ bool RenderInterface_SDL_GPU::BeginRenderPass()
 	color_info.texture = swapchain_texture;
 	color_info.load_op = SDL_GPU_LOADOP_LOAD;
 	color_info.store_op = SDL_GPU_STOREOP_STORE;
+	if (smooth)
+	{
+		color_info.texture = layer_samples;
+		if (layer_clear)
+		{
+			color_info.load_op = SDL_GPU_LOADOP_CLEAR; // (to nothing: 0, 0, 0, 0)
+			color_info.cycle = true;
+		}
+		layer_clear = false;
+	}
 	render_pass = SDL_BeginGPURenderPass(command_buffer, &color_info, 1, nullptr);
 	if (!render_pass)
 	{
@@ -342,7 +447,7 @@ void RenderInterface_SDL_GPU::RenderGeometryCommand::Update(RenderInterface_SDL_
 
 	if (texture != 0)
 	{
-		SDL_BindGPUGraphicsPipeline(interface.render_pass, interface.texture_pipeline);
+		SDL_BindGPUGraphicsPipeline(interface.render_pass, interface.smooth ? interface.smooth_texture_pipeline : interface.texture_pipeline);
 
 		SDL_GPUTextureSamplerBinding texture_binding{};
 		texture_binding.texture = reinterpret_cast<SDL_GPUTexture*>(texture);
@@ -351,7 +456,7 @@ void RenderInterface_SDL_GPU::RenderGeometryCommand::Update(RenderInterface_SDL_
 	}
 	else
 	{
-		SDL_BindGPUGraphicsPipeline(interface.render_pass, interface.color_pipeline);
+		SDL_BindGPUGraphicsPipeline(interface.render_pass, interface.smooth ? interface.smooth_color_pipeline : interface.color_pipeline);
 	}
 
 	SDL_GPUBufferBinding vertex_buffer_binding{};

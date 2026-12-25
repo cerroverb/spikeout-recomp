@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <sstream>
 #include <system_error>
 #include <utility>
 
@@ -187,10 +188,48 @@ bool FriendsClient::new_key(const std::string& pending) {
     return true;
 }
 
+// The accounts logged out here: a line each, "KEY ID PICTURE NAME" (the name last: it may have spaces).
+void FriendsClient::read_saved() {
+    std::ifstream in(path_of(options_.key_file + ".saved"), std::ios::binary);
+    std::string line;
+    if (!std::getline(in, line) || line != "spikeout-saved-1") return;
+    while (saved_.size() < 20 && std::getline(in, line)) {
+        std::istringstream words(line);
+        Kept k;
+        if (!(words >> k.hex >> k.who.id >> k.who.pic) || k.hex.size() != 64) continue;
+        std::getline(words >> std::ws, k.who.name);
+        saved_.push_back(std::move(k));
+    }
+    for (const Kept& k : saved_) view_.saved.push_back(k.who);
+}
+
+bool FriendsClient::write_saved(const std::vector<Kept>& all) {
+    const auto path = path_of(options_.key_file + ".saved"), part = path_of(options_.key_file + ".saved.part");
+    std::error_code e;
+    if (all.empty()) {
+        std::filesystem::remove(path, e);
+    } else {
+        {
+            std::ofstream out(part, std::ios::binary | std::ios::trunc);
+            std::filesystem::permissions(part, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, e);
+            out << "spikeout-saved-1\n";
+            for (const Kept& k : all) out << k.hex << " " << k.who.id << " " << k.who.pic << " " << k.who.name << "\n";
+            if (!out.flush()) return false;
+        }
+        std::filesystem::rename(part, path, e);
+    }
+    if (e) return false;
+    saved_ = all;
+    view_.saved.clear();
+    for (const Kept& k : saved_) view_.saved.push_back(k.who);
+    return true;
+}
+
 // ---- Asked by the game ----
 
 FriendsClient::FriendsClient(Options options) : options_(std::move(options)) {
     key_ = read_key();
+    read_saved();
     if (!key_.hex.empty()) view_.state = State::connecting;
     thread_ = std::thread([this] { run(); });
 }
@@ -238,6 +277,39 @@ void FriendsClient::enter(const std::string& recovery_code) {
     std::lock_guard guard(lock_);
     if (entry_ || view_.state != State::no_account) return answer({.to = "enter", .why = "have"});
     entry_ = Entry{"enter", "", recovery_code, 0};
+    wake_.notify_all();
+}
+
+void FriendsClient::leave() {
+    std::lock_guard guard(lock_);
+    const auto& me = view_.list.me;
+    if (view_.state == State::no_account || key_.hex.empty() || !view_.known) return answer({.to = "leave", .why = "connection"}); // (whose it is isn't known)
+    std::vector<Kept> all{{key_.hex, {me.id, me.name, me.pic}}};
+    for (const Kept& k : saved_)
+        if (k.who.id != me.id) all.push_back(k);
+    if (!write_saved(all)) return answer({.to = "leave", .why = "file"});
+    give_up_asked();
+    link_.reset(); // (its connection sees it is no longer the one, and ends)
+    log_out("", false);
+    answer({.to = "leave"});
+    wake_.notify_all();
+}
+
+void FriendsClient::back(const std::string& id) {
+    std::lock_guard guard(lock_);
+    if (entry_ || view_.state != State::no_account) return answer({.to = "back", .why = "have"});
+    std::vector<Kept> rest;
+    Key k;
+    for (const Kept& s : saved_)
+        if (s.who.id == id && k.hex.empty()) k.hex = s.hex;
+        else rest.push_back(s);
+    if (k.hex.empty()) return answer({.to = "back", .why = "who"});
+    if (!write_key(k)) return answer({.to = "back", .why = "file"}); // (the key file first: never in neither)
+    key_ = std::move(k);
+    write_saved(rest);
+    view_.logged_out.clear();
+    changed(State::connecting);
+    answer({.to = "back"});
     wake_.notify_all();
 }
 
@@ -357,17 +429,18 @@ Seconds FriendsClient::connection() {
     std::optional<Clock::time_point> online;
     for (;;) {
         if (const auto m = link->next(kPoll)) {
-            if (!message(*m)) break;
+            if (!message(*m, link)) break;
         } else if (link->failed()) break;
         std::lock_guard guard(lock_);
         const auto now = Clock::now();
-        if (stop_) break;
+        if (stop_ || link_ != link) break;
         if (view_.state == State::online && !online) online = now;
         if (!online ? now - started > Seconds(kFirst) : !link->heard_since(now - std::chrono::duration_cast<Clock::duration>(Seconds(kQuiet)))) break;
         if (!asked_.empty() && now - asked_.front().at > Seconds(kAnswer)) break;
     }
 
     std::lock_guard guard(lock_);
+    if (link_ != link) return Seconds(0); // (logged out meanwhile: what is asked now is the next connection's)
     link_.reset();
     give_up_asked();
     if (entry_) { // (not connected, or cut before the answer: the key kept, see run)
@@ -398,8 +471,9 @@ Seconds FriendsClient::connection() {
 }
 
 // One message. False: this connection is over.
-bool FriendsClient::message(const Json& m) {
+bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& link) {
     std::lock_guard guard(lock_);
+    if (link_ != link) return false;
     const auto now = Clock::now();
     const std::string& t = m["t"].as_string();
     const std::string& why = m["why"].as_string();
@@ -421,6 +495,7 @@ bool FriendsClient::message(const Json& m) {
             view_.list.apply(m, now, notices);
             notices_.insert(notices_.end(), notices.begin(), notices.end());
             view_.known = true, view_.logged_out.clear();
+            if (std::vector<Kept> rest = saved_; std::erase_if(rest, [&](const Kept& k) { return k.who.id == view_.list.me.id; })) write_saved(rest); // (in again another way)
             if (entry_) {
                 if (entry_->kind == "create" && made_before_) { // (with the name and picture chosen this time)
                     Json set = Json::object();

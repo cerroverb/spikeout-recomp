@@ -70,6 +70,7 @@ struct AssetFiles : Rml::FileInterface {
         auto* f = new struct Open;
         if (path.size() >= 9 && path.compare(path.size() - 9, 9, "flags.png") == 0) f->asset = &assets::flags_png;
         else if (path.size() >= 13 && path.compare(path.size() - 13, 13, "platforms.png") == 0) f->asset = &assets::platforms_png;
+        else if (path.size() >= 9 && path.compare(path.size() - 9, 9, "icons.png") == 0) f->asset = &assets::icons_png;
         else if (!(f->file = open_utf8(path))) return delete f, 0;
         return reinterpret_cast<Rml::FileHandle>(f);
     }
@@ -116,6 +117,12 @@ struct MenuListener : Rml::EventListener {
     Menu* menu = nullptr;
     void ProcessEvent(Rml::Event& ev) override {
         Rml::Element* e = ev.GetTargetElement();
+        // (the pointer over the menu again: the highlight comes back from the friends panel)
+        if (menu->friends_ && menu->friends_->focused() && (menu->mouse_moved_ || ev.GetId() != Rml::EventId::Mouseover)) {
+            const Rml::Element* r = e;
+            while (r && !r->IsClassSet("row") && !r->IsClassSet("ckey")) r = r->GetParentNode();
+            if (r) menu->friends_->unfocus();
+        }
         if (!menu->stack_.empty() && menu->stack_.back().code) { // a code page's on-screen key
             while (e && !e->IsClassSet("ckey")) e = e->GetParentNode();
             if (!e) return;
@@ -190,6 +197,7 @@ void Menu::shutdown() {
         impl_->ctx = nullptr;
         impl_->doc = nullptr;
         impl_->fps = nullptr;
+        friends_.reset();
     }
     if (impl_->gfx) {
         Rml::Shutdown();
@@ -247,8 +255,9 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         "<rml><head><style>" + std::string(assets::flags_rcss.text()) + std::string(assets::platforms_rcss.text()) +
         // (no pointer: it covers the window, over the menu too, and shown each time a network game's seats were set it took
         // every touch and click from the menu: the owner's iPad, 2026-12-11)
-        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; pointer-events: none; } "
-        "#corner { position: absolute; right: 16dp; top: 10dp; } "
+        // (over the friends panel, whose page is 1)
+        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; pointer-events: none; z-index: 2; } "
+        "#corner { position: absolute; right: 16dp; top: 10dp; transition: right top 0.2s cubic-out; } "
         "#fps { display: block; text-align: right; font-size: 26dp; color: #ffd34a; font-effect: outline(2dp #000000); } "
         "#net { position: absolute; right: 16dp; top: 35%; } " // (the seats down at the side, a little above the middle: the owner's choice)
         ".head { display: flex; justify-content: flex-end; align-items: center; height: 24dp; margin-bottom: 8dp; font-size: 20dp; color: #ffd34a; font-effect: outline(2dp #000000); } "
@@ -364,7 +373,7 @@ void Menu::show_corner() {
     if (!impl_->fps) return;
     // (the seat list not over the joining and the lost connection screens, which say it themselves, or while it isn't
     // known who's there; back as soon as they go: the owner's choice, 2026-12-21)
-    if (Rml::Element* e = impl_->fps->GetElementById("net")) e->SetProperty("display", loading_shown_ || lost_shown_ ? "none" : "block");
+    if (Rml::Element* e = impl_->fps->GetElementById("net")) e->SetProperty("display", loading_shown_ || lost_shown_ || (friends_ && friends_->open()) ? "none" : "block"); // (nor over the friends panel)
     if (fps_shown_ || net_shown_ || loading_shown_ || banner_shown_ || cover_shown_ || lost_shown_) impl_->fps->Show();
     else impl_->fps->Hide();
 }
@@ -578,6 +587,37 @@ void Menu::set_watch_banner(const std::string& who, const std::string& note) {
     show_corner();
 }
 
+void Menu::set_friends(net::FriendsClient& client, FriendsHost host) {
+    if (!impl_->ctx) return;
+    friends_ = std::make_unique<FriendsPanel>(client, std::move(host));
+    if (!friends_->init(impl_->ctx, impl_->window, impl_->flags)) return friends_.reset();
+    friends_->focus_changed = [this] { friends_focus(); };
+}
+
+void Menu::friends_focus() {
+    if (!open_ || stack_.empty()) return;
+    impl_->doc->SetClass("elsewhere", !highlighted()); // (its row's help fades with the highlight)
+    impl_->doc->SetClass("beside", friends_ && friends_->open());
+    const std::string id = (stack_.back().code ? "k" + std::to_string(stack_.back().code->key) : "r" + std::to_string(selected_));
+    if (auto* e = impl_->doc->GetElementById(id)) e->SetClass(stack_.back().code ? "sel" : "selected", highlighted());
+    show_corner();
+}
+
+void Menu::text_input() {
+    const bool panel = open_ && friends_ && friends_->focused();
+    const bool want = open_ && (panel ? friends_->wants_text() : !stack_.empty() && stack_.back().text), code = panel && want && friends_->wants_code();
+    if (want == text_input_on_ && (!want || code == text_input_code_)) return;
+    if (text_input_on_) SDL_StopTextInput(impl_->window);
+    if (want && code) { // (a code: capitals, nothing corrected)
+        const SDL_PropertiesID p = SDL_CreateProperties();
+        SDL_SetNumberProperty(p, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, SDL_CAPITALIZE_LETTERS);
+        SDL_SetBooleanProperty(p, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+        SDL_StartTextInputWithProperties(impl_->window, p);
+        SDL_DestroyProperties(p);
+    } else if (want) SDL_StartTextInput(impl_->window);
+    text_input_on_ = want, text_input_code_ = code;
+}
+
 void Menu::set_footer(const std::string& text) {
     if (impl_->doc)
         if (Rml::Element* e = impl_->doc->GetElementById("ver")) e->SetInnerRML(escape(text));
@@ -601,6 +641,7 @@ void Menu::open(MenuPage root) {
     build();
     impl_->doc->Show();
     open_ = true;
+    if (friends_) friends_->menu_opened();
     SDL_ShowCursor();
 }
 
@@ -611,7 +652,8 @@ void Menu::close() {
     open_ = false;
     pressed_ = false, refresh_due_ = false, held_page_.reset();
     stack_.clear();
-    if (text_input_on_) SDL_StopTextInput(impl_->window), text_input_on_ = false;
+    if (friends_) friends_->menu_closed(), impl_->doc->SetClass("elsewhere", false), impl_->doc->SetClass("beside", false), show_corner();
+    text_input();
     SDL_HideCursor();
 }
 
@@ -690,8 +732,7 @@ void Menu::build() {
         side_on_ = false;
     }
     // (SDL's text input on only on a text page: elsewhere a key is a key; on a Steam Deck it brings up the keyboard)
-    if (p.text && !text_input_on_) SDL_StartTextInput(impl_->window), text_input_on_ = true;
-    else if (!p.text && text_input_on_) SDL_StopTextInput(impl_->window), text_input_on_ = false;
+    text_input();
     if (p.text) {
         build_text();
         return;
@@ -720,12 +761,12 @@ void Menu::build() {
             // capitals at its own size)
             rml += "<div class=\"row btn" + std::string(it.button_on ? " on" : "") + (it.dim ? " dim" : "") + (it.info ? " info" : "") +
                    (it.label.size() > 28 ? " long" : "") +
-                   (static_cast<int>(i) == selected_ ? " selected" : "") + "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" +
+                   (static_cast<int>(i) == selected_ && highlighted() ? " selected" : "") + "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" +
                    escape(it.label) + "</span></div>";
             continue;
         }
         rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.meter ? " metered" : "") + (it.tall ? " tall" : "") + (it.dim ? " dim" : "") +
-               (static_cast<int>(i) == selected_ ? " selected" : "") + "\" id=\"r" + std::to_string(i) + "\">" + picture +
+               (static_cast<int>(i) == selected_ && highlighted() ? " selected" : "") + "\" id=\"r" + std::to_string(i) + "\">" + picture +
                "<span class=\"label\">" +
                (impl_->flags.count(it.country) ? "<img class=\"flag\" sprite=\"flag-" + it.country + "\"/>" : std::string()) +
                (it.tall ? "<span class=\"line\">" + escape(it.label) + "</span><span class=\"detail\">" + escape(it.detail) + "</span>"
@@ -820,7 +861,7 @@ void Menu::build_code() {
                (i < c.text.size() ? escape(std::string(1, c.text[i])) : std::string("&nbsp;")) + "</span>";
     rml += "</div>";
     auto key = [&](int k, const std::string& text, const char* more) {
-        rml += std::string("<span class=\"ckey") + more + (k == c.key ? " sel" : "") + "\" id=\"k" + std::to_string(k) + "\">" +
+        rml += std::string("<span class=\"ckey") + more + (k == c.key && highlighted() ? " sel" : "") + "\" id=\"k" + std::to_string(k) + "\">" +
                escape(text) + "</span>";
     };
     for (int k = 0; k < letters; ++k) {
@@ -1222,6 +1263,14 @@ bool Menu::handle_event(const SDL_Event& e) {
         default: break;
         }
     }
+    if (friends_ && !stack_.empty()) {
+        if (e.type == SDL_EVENT_MOUSE_MOTION) mouse_moved_ = true;
+        const MenuPage& p = stack_.back();
+        const auto row = static_cast<std::size_t>(selected_);
+        const bool used = friends_->event(e, p.code || p.text, !p.code && !p.text && (row >= p.items.size() || !p.items[row].change));
+        text_input();
+        if (used) return true;
+    }
     if (!stack_.empty() && stack_.back().text && text_event(e)) return true;
     if (!stack_.empty() && stack_.back().code && code_event(e)) return true;
     switch (e.type) {
@@ -1316,8 +1365,16 @@ void Menu::render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t
     impl_->ctx->SetDimensions(Rml::Vector2i(static_cast<int>(width), static_cast<int>(height)));
     impl_->ratio = static_cast<float>(height) / 720.0f;
     impl_->ctx->SetDensityIndependentPixelRatio(static_cast<float>(height) / 720.0f);
+    if (friends_) {
+        friends_->update(static_cast<float>(width), static_cast<float>(height));
+        text_input();
+        if (Rml::Element* c = impl_->fps->GetElementById("corner")) { // (the frame rate left of the friends button while it is there)
+            c->SetProperty("right", open_ ? std::to_string(static_cast<int>(friends_->room() + 14)) + "dp" : "16dp");
+            c->SetProperty("top", open_ ? "27dp" : "10dp");
+        }
+    }
     impl_->ctx->Update();
-    impl_->gfx->BeginFrame(cmd, swapchain, width, height);
+    impl_->gfx->BeginFrame(cmd, swapchain, width, height, open_ || loading_shown_ || lost_shown_); // (smooth edges: not over a game in play, whose GPU time is its own)
     impl_->ctx->Render();
     impl_->gfx->EndFrame();
 }

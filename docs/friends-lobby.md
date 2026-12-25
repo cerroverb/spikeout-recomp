@@ -56,6 +56,9 @@ gone took 6 s in wrangler dev, 10 ms with it.
 - **The key:** `account.dat` in the data folder, written before it is used, so an account made whose answer was lost is found
   again. Never in settings.ini, the log or a problem report. Whoever has the file has the account. Logged out from elsewhere,
   it is set aside as `account.dat.old`.
+- **Logged out here** (`leave`): the key goes to `account.dat.saved` (each line an account logged out on this device), and the
+  connection ends, so friends see the player as offline. `back` takes it out again. Removing the account from this device
+  forgets its key at the lobby instead.
 - **No connection:** again after 5 to 60 s (any moment in it, so players don't all come at once), twice as long each time,
   15 minutes at most; at once when the player asks. The list stays as it was. A connection silent for 75 s is dead.
 - **The day's limit, or turned off:** again when the lobby says, up to 10 minutes later.
@@ -63,6 +66,22 @@ gone took 6 s in wrangler dev, 10 ms with it.
   room, in an arcade link; nothing at the title, in the demo or while watching. Told again after each connection.
 
 `friendstool KEY_FILE` drives it by typed commands, in place of the menu.
+
+## The panel
+
+`ui::FriendsPanel` (`src/ui/friends_panel.*`, `assets/ui/friends.*`): a button at the top right while the menu is open (F, or X
+on a controller) and the panel it opens beside the menu. A document of its own in the menu's RmlUi context. Not there without
+the lobby client, nor in a test run without SPIKEOUT_TEST_LOBBY: the menu is then as it was.
+
+- **One highlight**, the menu's or the panel's. Right in the menu goes to the open panel, Left goes back; pointing does both.
+- **Two tabs**: the friends (requests, online, offline), and the player's own page. The pages behind them stack; Back closes one.
+- **What is shown is made again** when the client's news changes it; a row that moved slides there (rows are known by whose they
+  are). Between the tabs nothing moves but the line under them.
+- **Typing**: names from the keyboard, codes from the letters shown or the keyboard; a controller picks letters; on a touch
+  screen the system's keyboard types both.
+- **Icons**: `assets/ui/icons.png`, drawn by `tools/make-friends-icons.mjs`, our own.
+
+A name the lobby refused in a room (`name_ok: false`): the window says "PLEASE CHOOSE ANOTHER PLAYER NAME".
 
 ## The owner's
 
