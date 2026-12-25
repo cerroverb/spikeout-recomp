@@ -507,3 +507,23 @@ test("direct connect's rooms: a list of their own, joined by code only from dire
 	assert.equal(joiner.name, "Fay");
 	for (const p of [host, plain, friend]) p.close();
 });
+
+test("a rude name: PLAYER to the others from a game that can tell its player so, left alone from an older one", async () => {
+	for (const names of [true, undefined]) {
+		const build = names ? "names" : "older";
+		const host = await player(), guest = await player();
+		host.send({ t: "hello", build, name: "Sega", names });
+		assert.equal((await host.next("welcome")).name_ok, names ? false : undefined);
+		host.send({ t: "host", name: "Sega", seats: 2, public: true, session: "abc", port: 47000, candidates: [] });
+		const { code } = await host.next("hosted");
+		guest.send({ t: "hello", build, name: "Fuck", names });
+		await guest.next("welcome");
+		guest.send({ t: "list" });
+		assert.equal((await guest.next("games")).games[0].name, names ? "PLAYER" : "Sega");
+		guest.send({ t: "join", code, port: 47100, candidates: [] });
+		assert.equal((await host.next("joiner")).name, names ? "PLAYER" : "Fuck");
+		guest.send({ t: "hello", build, name: "Bo", names }); // (another name chosen: fine again)
+		assert.equal((await guest.next("welcome")).name_ok, undefined);
+		host.close(), guest.close();
+	}
+});

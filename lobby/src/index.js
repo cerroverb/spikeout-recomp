@@ -7,7 +7,9 @@
 //
 //   (hello's kind: "direct" for direct connect's rooms (docs/direct-connect.md): listed, counted and joined apart from
 //    network play's games; none: network play's)
-//   hello  {build, name, version[, kind]} -> welcome {address, country, turn[, relay_back]} (country: Cloudflare's two letters for the
+//   hello  {build, name, version[, kind][, names: true]} -> welcome {address, country, turn[, relay_back][, name_ok: false]} (names: this game can
+//                                           tell its player that a name was refused, so its names are filtered (src/names.js); name_ok:
+//                                           refused, the others see PLAYER; games without it keep their names as they are; country: Cloudflare's two letters for the
 //                                           player, "" if none: a host shows its own with its seat)
 //   list   {from}                        -> games {games: [{code, name, seats, taken, watchers, started, session, country,
 //                                                  ms}], from, total} (LIST_PAGE from `from`: waiting first, then in
@@ -39,6 +41,10 @@
 // of one says its version (the game asks the player to update).
 
 import { DurableObject } from "cloudflare:workers";
+import { friendsAdmin, friendsIn } from "./friends.js";
+import { fine } from "./names.js";
+
+export { Friends } from "./friends.js"; // (the friends list: an object of its own)
 
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // (no I, O, 0, 1)
 const CODE_LENGTH = 6;
@@ -80,6 +86,7 @@ export default {
 				return new Response("expected a WebSocket", { status: 426 });
 			return env.LOBBY.getByName("lobby").fetch(request);
 		}
+		if (url.pathname === "/v1/friends") return friendsIn(request, env);
 		if (url.pathname === "/") return new Response("Spikeout lobby\n", { headers: { "Content-Type": "text/plain" } });
 		if (url.pathname === "/v1/stats" || url.pathname === "/v1/problem" || url.pathname === "/v1/inputs") return reportIn(request, env, url);
 		if (url.pathname.startsWith("/v1/admin/")) return admin(request, env, url);
@@ -161,6 +168,7 @@ async function hashed(address) {
 async function admin(request, env, url) {
 	const token = (env.ADMIN_TOKEN || "").trim(); // (a secret typed or piped in may end in a line break)
 	if (!token || (request.headers.get("Authorization") || "").trim() !== `Bearer ${token}`) return new Response("not found", { status: 404 });
+	if (url.pathname.startsWith("/v1/admin/friends")) return friendsAdmin(request, env, url);
 	const db = env.REPORTS_DB.getByName("reports");
 	const after = Number(url.searchParams.get("after")) || 0;
 	if (url.pathname === "/v1/admin/relay") return Response.json(await env.LOBBY.getByName("lobby").relayState());
@@ -459,6 +467,9 @@ export class Lobby extends DurableObject {
 			case "hello":
 				a.build = text(m.build, 32);
 				a.name = text(m.name, 32);
+				a.names = m.names === true; // (older games couldn't say why a name changed: not filtered)
+				const named = !a.names || fine(a.name);
+				if (!named) a.name = "PLAYER";
 				a.version = text(m.version, 32); // ("" from builds before 2026-11-05)
 				a.kind = m.kind === "direct" ? "direct" : ""; // (direct connect's rooms, docs/direct-connect.md: a list of their own)
 				ws.serializeAttachment(a);
@@ -470,7 +481,7 @@ export class Lobby extends DurableObject {
 					else this.ctx.waitUntil(this.readUsage());
 				}
 				const back = await this.relayBack();
-				return send({ t: "welcome", address: a.ip, country: a.country, turn: this.hasRelay() && !back, relay_back: back });
+				return send({ t: "welcome", address: a.ip, country: a.country, turn: this.hasRelay() && !back, relay_back: back, name_ok: named ? undefined : false });
 
 			case "list": {
 				// Those waiting for players first, then those in progress with an
@@ -511,7 +522,7 @@ export class Lobby extends DurableObject {
 				const session = text(m.session, 20);
 				a.game = {
 					code: a.game ? a.game.code : this.newCode(),
-					name: text(m.name, 32) || a.name,
+					name: (!a.names || fine(text(m.name, 32))) && text(m.name, 32) || a.name,
 					seats,
 					taken: 1,
 					started: false,
