@@ -27,7 +27,7 @@
 		{ "tag": "v3", "new_sqlite_classes": ["Friends"] }
 	],
 	// The Discord application's number (public; the owner's own application: docs/friends-lobby.md). Empty: no Discord login.
-	"vars": { "DISCORD_APP": "" },
+	"vars": { "DISCORD_APP": "1586156171272654900" },
 	"r2_buckets": [{ "binding": "REPORTS", "bucket_name": "spikeout-reports" }],
 	"observability": { "enabled": true }
 }

@@ -112,7 +112,7 @@ test("said no, Discord not working, what isn't asked for properly; the connectio
 });
 
 test("no application set: refused; the privacy page", async () => {
-	const none = await lobby(8803, 9348, {});
+	const none = await lobby(8803, 9348, { DISCORD_APP: "" });
 	try {
 		assert.equal(await why(await none.device(), { t: "discord", port: GAME, path: PATH }), "later");
 		const r = await fetch("http://127.0.0.1:8803/privacy");
