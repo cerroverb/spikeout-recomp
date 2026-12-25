@@ -3185,6 +3185,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "spikeout: %s\n", SDL_GetError());
         return 1;
     }
+    // Gamescope (Steam's Game Mode) shows a window scaled to the screen in the window's own shape, and takes no
+    // fullscreen request: the window is made the screen's size instead (not kept as the player's window size).
+    const bool in_gamescope = std::getenv("GAMESCOPE_WAYLAND_DISPLAY") != nullptr;
+    if (SDL_Rect screen; in_gamescope && SDL_GetDisplayBounds(SDL_GetDisplayForWindow(window), &screen))
+        SDL_SetWindowSize(window, screen.w, screen.h);
     // (the in-game update: a version just put in place has started; the one before stops waiting for it)
     if (install_place) net::install::mark(*install_place, net::install::Mark::alive);
     if (remembered && settings.window_x != tools::Settings::kNoPlace && settings.window_y != tools::Settings::kNoPlace) {
@@ -7245,8 +7250,9 @@ int main(int argc, char** argv) {
 #endif
             // The window's size and place as the player leaves them, for the next start (kept in settings.ini at the
             // end: not written at every step of a drag). Maximised: only that, its size before kept to go back to.
-            if (!test_run && (e.type == SDL_EVENT_WINDOW_RESIZED || e.type == SDL_EVENT_WINDOW_MOVED ||
-                              e.type == SDL_EVENT_WINDOW_MAXIMIZED || e.type == SDL_EVENT_WINDOW_RESTORED)) {
+            if (!test_run && !in_gamescope &&
+                (e.type == SDL_EVENT_WINDOW_RESIZED || e.type == SDL_EVENT_WINDOW_MOVED ||
+                 e.type == SDL_EVENT_WINDOW_MAXIMIZED || e.type == SDL_EVENT_WINDOW_RESTORED)) {
                 const SDL_WindowFlags f = SDL_GetWindowFlags(window);
                 if (!(f & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN))) {
                     settings.window_maximized = (f & SDL_WINDOW_MAXIMIZED) != 0;
