@@ -386,9 +386,9 @@ struct Session::Impl {
             w.u16(static_cast<uint16_t>(s == my_seat ? 0 : peers[s].present && peers[s].rtt >= 0 ? std::min(peers[s].rtt, 30000) : -1));
         w.u8(kMaxSeats); // (and each seat's jitter here, measured)
         for (uint8_t s = 0; s < kMaxSeats; ++s) w.u16(static_cast<uint16_t>(my_status.jitter[s]));
-        uint8_t relayed = 0; // (and the seats reached through our own relay: there we look like any address on the internet)
+        uint8_t relayed = 0; // (and the seats reached through a relay, ours or theirs: there we look like any address on the internet)
         for (uint8_t s = 0; s < kMaxSeats; ++s)
-            if (s != my_seat && peers[s].present && peers[s].reached && peers[s].address.relayed) relayed = static_cast<uint8_t>(relayed | 1u << s);
+            if (s != my_seat && peers[s].present && peers[s].reached && by_relay(peers[s], peers[s].address)) relayed = static_cast<uint8_t>(relayed | 1u << s);
         w.u8(relayed);
         if (turn && turn->relayed()) w.u32(turn->relayed()->ip), w.u16(turn->relayed()->port); // (it may have come after we joined)
         send_all(w.out);
@@ -497,6 +497,7 @@ struct Session::Impl {
         int rtt = -1;
         std::vector<Address> candidates; // where it may be reached (tried until it answers)
         Address relay_at;                // (its relay's address as it last said: kStatus; one of them)
+        bool relay_known = false;        // (its first status in: with none in it, it has no relay)
         bool reached = false;
         Clock::time_point direct_heard{}; // (last heard not through our relay)
         bool wants_state = false;         // (the host: it waits for every board's state)
@@ -809,6 +810,7 @@ struct Session::Impl {
     }
     // (the way to this address simulated dead now: TestLine::cuts, mtu)
     bool cut_off(const Address& to, std::size_t bytes, Clock::time_point now) const {
+        if (!to.relayed && std::find(test_line.shut.begin(), test_line.shut.end(), to.port) != test_line.shut.end()) return true;
         if (test_line.cuts.empty() && test_line.mtu <= 0) return false;
         const double t = std::chrono::duration<double>(now - cuts_from).count();
         if (test_line.mtu > 0 && t >= test_line.mtu_from && static_cast<double>(bytes) > test_line.mtu) return true;
@@ -1112,13 +1114,28 @@ struct Session::Impl {
     // a dead one); else the first that did, straight before through our relay; at most once in kSwitchRest, the route
     // left not tested again for kRouteRest. On our relay, the straight ones are tested every kDirectEvery and taken
     // when one answers. Players only (a spectator's own path, the arcade link's, as before).
+    // The other's relay is no straight way (by_relay): it looks like any address on the internet, and in 0.2.2 it was
+    // taken for one, "straight again", kept for the rest of the game: each then sent to the other's relay, which the
+    // relay bills both ways (one relay for both: one way only), the list said DIRECT and no straight way was tried
+    // again. So a player's straight ways are tried only once its status has said where its relay is.
     static constexpr std::chrono::milliseconds kLostAfter{1000};  // (inside the 3 s a vanished player is let go in)
     static constexpr std::chrono::milliseconds kProbeLeast{200};  // (a round: this, or one and a half round trips)
     static constexpr std::chrono::milliseconds kProbeMost{800};
     static constexpr std::chrono::milliseconds kSwitchRest{2000};
     static constexpr std::chrono::milliseconds kRouteRest{10000};
     static constexpr std::chrono::milliseconds kDirectEvery{5000};
-    static std::string route_text(const Address& a) { return a.str() + (a.relayed ? " (through our relay)" : ""); }
+    // Whether this way to it goes through a relay: ours, or the address its own relay gave it.
+    static bool by_relay(const Peer& p, const Address& a) { return a.relayed || (p.relay_at.ip != 0 && a.same_place(p.relay_at)); }
+    static std::string route_text(const Peer& p, const Address& a) {
+        return a.str() + (a.relayed ? " (through our relay)" : by_relay(p, a) ? " (its relay)" : "");
+    }
+    // Which way to take of those that answered, the least first: a straight one; one relay both ways (the lower seat's, so
+    // that both sides choose the same); the other relay; both relays one after the other.
+    int route_cost(uint8_t s, const Peer& p, const Address& a) const {
+        if (!by_relay(p, a)) return 0;
+        if (a.relayed && a.same_place(p.relay_at)) return 3;
+        return a.relayed == (my_seat < s) ? 1 : 2;
+    }
     std::string who_is(uint8_t s) const { return peers[s].name.empty() ? "seat " + std::to_string(s + 1) : peers[s].name; }
     void routes(Clock::time_point now) {
         for (uint8_t s = 0; s < kMaxSeats; ++s) {
@@ -1134,8 +1151,8 @@ struct Session::Impl {
             const bool lost = unheard || unechoed || (p.line_set && p.line.stuck());
             if (lost != p.lost) {
                 p.lost = lost;
-                detail(lost ? who_is(s) + " lost on its route " + route_text(p.address) + ": its other routes tested"
-                            : who_is(s) + " answers on its route " + route_text(p.address) + " again");
+                detail(lost ? who_is(s) + " lost on its route " + route_text(p, p.address) + ": its other routes tested"
+                            : who_is(s) + " answers on its route " + route_text(p, p.address) + " again");
             }
             const auto round = std::clamp(std::chrono::milliseconds(p.rtt > 0 ? p.rtt * 3 / 2 + 50 : 0), kProbeLeast, kProbeMost);
             if (!p.probe_to.empty() && now - p.probed >= round) { // (a round's end: its answers)
@@ -1143,9 +1160,9 @@ struct Session::Impl {
                 for (std::size_t i = 0; i < p.probe_to.size(); ++i) {
                     if (!p.probe_ok[i]) continue;
                     if (p.probe_to[i] == p.address) in_use = static_cast<int>(i);
-                    else if (best < 0 || (p.probe_to[static_cast<std::size_t>(best)].relayed && !p.probe_to[i].relayed)) best = static_cast<int>(i);
+                    else if (best < 0 || route_cost(s, p, p.probe_to[i]) < route_cost(s, p, p.probe_to[static_cast<std::size_t>(best)])) best = static_cast<int>(i);
                 }
-                const bool better = best >= 0 && p.address.relayed && !p.probe_to[static_cast<std::size_t>(best)].relayed;
+                const bool better = best >= 0 && by_relay(p, p.address) && !by_relay(p, p.probe_to[static_cast<std::size_t>(best)]);
                 if (in_use < 0 && best >= 0 && (p.lost || better) && now - p.switched >= kSwitchRest)
                     switch_route(s, p, p.probe_to[static_cast<std::size_t>(best)], now);
                 p.probe_to.clear(), p.probe_ok.clear();
@@ -1154,13 +1171,13 @@ struct Session::Impl {
             // answered and was taken: the link shown DIRECT with all of it still relayed, internet case relay, 2026-12-18.
             // As on a network that only a relay crosses: no straight way tried)
             static const bool relay_only = std::getenv("SPIKEOUT_TEST_RELAY_ONLY") != nullptr;
-            const bool direct_due = !relay_only && !p.lost && p.address.relayed && now - p.direct_tried >= kDirectEvery;
+            const bool direct_due = !relay_only && !p.lost && p.relay_known && by_relay(p, p.address) && now - p.direct_tried >= kDirectEvery;
             if (!(p.lost || direct_due) || !p.probe_to.empty()) continue;
             if (direct_due) p.direct_tried = now;
             const auto add = [&](Address a) {
                 if (a.ip == 0 || a.port == 0 || p.probe_to.size() >= 24 || (relay_only && !a.relayed)) return;
                 if (now < p.failed_until && a == p.failed) return;
-                if (direct_due && a.relayed) return;
+                if (direct_due && by_relay(p, a)) return;
                 for (const Address& b : p.probe_to)
                     if (b == a) return;
                 p.probe_to.push_back(a);
@@ -1203,7 +1220,7 @@ struct Session::Impl {
         if ((tag >> 8) == (p.probe_round & 0xFFFFFF) && i < p.probe_ok.size()) p.probe_ok[i] = true;
     }
     void switch_route(uint8_t s, Peer& p, const Address& to, Clock::time_point now) {
-        detail(who_is(s) + ": its route moved from " + route_text(p.address) + " to " + route_text(to) +
+        detail(who_is(s) + ": its route moved from " + route_text(p, p.address) + " to " + route_text(p, to) +
                (p.lost ? " (the old one lost)" : " (straight again)"));
         p.failed = p.address, p.failed_until = now + kRouteRest;
         p.address = to, p.pinned = true, p.switched = now, p.lost = false, p.echo_at = now; // (ours given time to come back)
@@ -2531,6 +2548,7 @@ struct Session::Impl {
             Address relay_at;
             if (r.ok() && r.left() >= 6) relay_at.ip = r.u32(), relay_at.port = r.u16();
             if (!r.ok() || from >= seats) break;
+            peers[from].relay_known = true;
             if (Peer& p = peers[from]; relay_at.ip && relay_at.port && !(p.relay_at == relay_at)) {
                 // (its relay's address: another way to it, for our routes and for those the host tells of it)
                 std::erase(p.candidates, p.relay_at);
@@ -4347,7 +4365,7 @@ std::array<bool, kMaxSeats> Session::relayed() const {
     std::array<bool, kMaxSeats> out{};
     for (uint8_t s = 0; s < kMaxSeats; ++s) {
         const auto& p = m.peers[s];
-        out[s] = p.present && p.reached && p.address.relayed;
+        out[s] = p.present && p.reached && Impl::by_relay(p, p.address);
     }
     return out;
 }
@@ -4394,7 +4412,7 @@ Session::SeatView Session::Impl::view(uint8_t s) const {
         // (a parting player's cabinet open from its last frame on (kParting) but still playing here until its goodbye)
         v.state = cab.open && !cab.until && !parting_seen[s] ? State::joining : State::playing;
         if (p.reached)
-            v.link = p.address.relayed || (my_seat < kMaxSeats && !private_address(p.address.ip) && (p.status.relayed >> my_seat & 1))
+            v.link = by_relay(p, p.address) || (my_seat < kMaxSeats && !private_address(p.address.ip) && (p.status.relayed >> my_seat & 1))
                          ? SeatView::Link::relay
                      : private_address(p.address.ip) ? SeatView::Link::lan
                                                      : SeatView::Link::direct;

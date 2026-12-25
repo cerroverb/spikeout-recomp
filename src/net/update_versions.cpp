@@ -99,6 +99,8 @@ const char* platform() {
     return "macos-x64";
 #elif defined(__linux__) && defined(__x86_64__)
     return "linux-x64";
+#elif defined(__linux__) && defined(__aarch64__)
+    return "linux-arm64";
 #else
     return "";
 #endif

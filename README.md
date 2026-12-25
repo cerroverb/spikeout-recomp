@@ -25,6 +25,10 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 </p>
 
 <p align="center">
+  <b>Have your say:</b> <a href="https://github.com/tastyrepublic/spikeout-recomp/discussions/57"><b>vote for what we should add next</b></a>
+</p>
+
+<p align="center">
   <img src="docs/images/rooftop-16x9.jpg" alt="A rooftop fight in 16:9 at 4x render scale with antialiasing" width="800">
 </p>
 

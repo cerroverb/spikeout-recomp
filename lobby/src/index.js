@@ -7,7 +7,7 @@
 //
 //   (hello's kind: "direct" for direct connect's rooms (docs/direct-connect.md): listed, counted and joined apart from
 //    network play's games; none: network play's)
-//   hello  {build, name, version[, kind]} -> welcome {address, country, turn} (country: Cloudflare's two letters for the
+//   hello  {build, name, version[, kind]} -> welcome {address, country, turn[, relay_back]} (country: Cloudflare's two letters for the
 //                                           player, "" if none: a host shows its own with its seat)
 //   list   {from}                        -> games {games: [{code, name, seats, taken, watchers, started, session, country,
 //                                                  ms}], from, total} (LIST_PAGE from `from`: waiting first, then in
@@ -26,7 +26,8 @@
 //                                           spectator, let into a full game too)
 //                                           and the host gets joiner {name, candidates, country, watch} (each the
 //                                           other's country, as the lobby has it: never what a game says)
-//   turn   {}                            -> turn {iceServers} (short-lived TURN credentials)
+//   turn   {[watch]}                     -> turn {iceServers} (short-lived TURN credentials; watch: for a spectator, whose
+//                                           relay is the first to go near the month's cap: RELAY_CAP below)
 //   "ping"                               -> "pong" (answered without waking the object)
 //
 // Errors: error {why}. Candidates are "ip:port" strings: the addresses a
@@ -50,6 +51,26 @@ const ROOM_KEPT = 30 * 60 * 1000; // ms a game in progress is kept after its hos
 // 30 s when it has nothing else to say, from a thread the game's own speed doesn't touch: three pings missed. Its game
 // is hidden, not deleted: the host's next word shows it again, under its code.
 const HOST_GONE = 90 * 1000;
+
+// The relay's cap (owner, 2026-12-24): Cloudflare bills what its relay sends to players, $0.05 a GB past 1,000 GB a month
+// (GB: 1e9 bytes; its month: BILL_DAY). The month's figure is read from Cloudflare's analytics, at most every USAGE_EVERY and only
+// when a login is asked for (or, past `players`, by an alarm while logins given out are still good). Past each:
+//   watchers  spectators get no login
+//   players   nobody gets one (welcome says there is no relay); games on the relay go on
+//   all       the logins given out are taken back (at most a day old: LOGIN_TTL)
+// Direct games, a LAN's and Arcade link's rooms on one never ask for a login. Needs the secrets USAGE_TOKEN (read-only: Account
+// Analytics) and USAGE_ACCOUNT (the account's id); without them there is no cap, as before.
+const RELAY_CAP = { watchers: 800e9, players: 900e9, all: 980e9 };
+// The day (UTC) the account's month for it starts: "Realtime renews on" in the dashboard's subscriptions, not the 1st
+// (counted from the 1st, 394 GB was read where the bill said 472, 2026-12-24).
+const BILL_DAY = 26;
+const USAGE_EVERY = 10 * 60 * 1000;
+const USAGE_TIMEOUT = 3000; // (the game waits 5 s for its login)
+// A figure that can't be read: the last one, and this much for each hour since (twice the busiest day so far, 2026-12):
+// it stops early rather than late.
+const GUESS_AN_HOUR = 2.5e9;
+const LOGIN_TTL = 86400; // s
+const REVOKES = 40; // logins taken back a turn (the free plan allows 50 requests out in one)
 
 export default {
 	async fetch(request, env) {
@@ -142,6 +163,7 @@ async function admin(request, env, url) {
 	if (!token || (request.headers.get("Authorization") || "").trim() !== `Bearer ${token}`) return new Response("not found", { status: 404 });
 	const db = env.REPORTS_DB.getByName("reports");
 	const after = Number(url.searchParams.get("after")) || 0;
+	if (url.pathname === "/v1/admin/relay") return Response.json(await env.LOBBY.getByName("lobby").relayState());
 	if (url.pathname === "/v1/admin/stats") return Response.json(await db.stats(after, ADMIN_PAGE));
 	if (url.pathname === "/v1/admin/problems") return Response.json(await db.files("problem", after, ADMIN_PAGE));
 	if (url.pathname === "/v1/admin/inputs") return Response.json(await db.files("inputs", after, ADMIN_PAGE));
@@ -266,6 +288,132 @@ export class Lobby extends DurableObject {
 		return new Response(null, { status: 101, webSocket: client });
 	}
 
+	// ---- The relay's cap (RELAY_CAP) ----
+	hasRelay() {
+		return Boolean(this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN);
+	}
+	capped() {
+		return Boolean(this.env.USAGE_TOKEN && this.env.USAGE_ACCOUNT);
+	}
+	limit(which) { // (tests: another scale)
+		return RELAY_CAP[which] * (Number(this.env.CAP_SCALE) || 1);
+	}
+	// The billing month `now` is in: its first day, ms.
+	billStart(now) {
+		const d = new Date(now);
+		return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - (d.getUTCDate() < BILL_DAY ? 1 : 0), BILL_DAY);
+	}
+	// What the relay is taken to have sent this month: the last figure read, a guess for the time since once that is old.
+	async used(now = Date.now()) {
+		const every = Number(this.env.USAGE_EVERY) || USAGE_EVERY;
+		const start = this.billStart(now), month = new Date(start).toISOString().slice(0, 10);
+		const last = await this.ctx.storage.get("usage");
+		const [bytes, at] = last && last.month === month ? [last.bytes, last.at] : [0, start];
+		const old = now - at;
+		return { bytes: old <= 2 * every ? bytes : bytes + (old / 3600e3) * GUESS_AN_HOUR * (Number(this.env.CAP_SCALE) || 1), read: bytes, at, old, month };
+	}
+	// The day the relay is back, once used up for players ("2027-01-26": the next billing month's first), else none: the
+	// game says so to a player who can't be reached without it.
+	async relayBack(bytes) {
+		if (!this.hasRelay() || !this.capped()) return undefined;
+		return (bytes ?? (await this.used()).bytes) >= this.limit("players") ? this.nextBill() : undefined;
+	}
+	nextBill() {
+		const d = new Date(this.billStart(Date.now()));
+		return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, BILL_DAY)).toISOString().slice(0, 10);
+	}
+	// The figure read again if it is older than USAGE_EVERY; one asking at a time, an unanswered one not asked again for a minute.
+	async readUsage() {
+		if (!this.capped()) return;
+		const every = Number(this.env.USAGE_EVERY) || USAGE_EVERY;
+		if ((await this.used()).old < every || Date.now() - (this.usageFailed || 0) < Math.min(every, 60000)) return;
+		this.reading ||= this.askUsage().catch((e) => {
+			this.usageFailed = Date.now(), this.usageWhy = String((e && e.message) || e).slice(0, 200);
+			console.warn(`relay cap: the month's usage can't be read (${this.usageWhy})`);
+		}).finally(() => (this.reading = null));
+		await this.reading;
+	}
+	async askUsage() {
+		const now = Date.now(), start = this.billStart(now), DAY = 86400e3;
+		const date = (ms) => new Date(ms).toISOString().slice(0, 10);
+		// (in two halves: a month in one may pass the longest span a question may have)
+		const half = (name, from, to) => `${name}: callsTurnUsageAdaptiveGroups(limit: 1, filter: {date_geq: "${date(from)}", date_leq: "${date(to)}"}) { sum { egressBytes } }`;
+		const middle = start + 15 * DAY;
+		const parts = [half("a", start, Math.min(now, middle - DAY))];
+		if (now >= middle) parts.push(half("b", middle, now));
+		const r = await fetch(this.env.USAGE_URL || "https://api.cloudflare.com/client/v4/graphql", {
+			method: "POST",
+			signal: AbortSignal.timeout(USAGE_TIMEOUT),
+			headers: { Authorization: `Bearer ${this.env.USAGE_TOKEN.trim()}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ query: `query($account: string!) { viewer { accounts(filter: {accountTag: $account}) { ${parts.join(" ")} } } }`,
+				variables: { account: this.env.USAGE_ACCOUNT.trim() } }),
+		});
+		if (!r.ok) throw new Error(`answered ${r.status}`);
+		const body = await r.json();
+		if (body.errors && body.errors.length) throw new Error(body.errors[0].message);
+		const account = body.data && body.data.viewer && body.data.viewer.accounts && body.data.viewer.accounts[0];
+		if (!account) throw new Error("no such account");
+		let bytes = 0;
+		for (const part of ["a", "b"].slice(0, parts.length)) {
+			if (!Array.isArray(account[part])) throw new Error("no figure in the answer");
+			for (const g of account[part]) {
+				const n = g && g.sum && g.sum.egressBytes;
+				if (!Number.isFinite(n) || n < 0) throw new Error("a figure that isn't one");
+				bytes += n;
+			}
+		}
+		await this.ctx.storage.put("usage", { month: date(start), bytes, at: now });
+		this.usageFailed = 0, this.usageWhy = "";
+	}
+	// The next alarm while logins given out are kept: past `players` soon, to look at the usage again (nobody asks for a
+	// login any more); else once the newest has ended, to forget them.
+	async watchUsage() {
+		if (!this.capped() || !(await this.ctx.storage.list({ prefix: "login:", limit: 1 })).size) return;
+		const past = (await this.used()).bytes >= this.limit("players");
+		const at = Date.now() + (past ? Number(this.env.USAGE_EVERY) || USAGE_EVERY : LOGIN_TTL * 1000);
+		const set = await this.ctx.storage.getAlarm();
+		if (!set || at < set) await this.ctx.storage.setAlarm(at);
+	}
+	async alarm() {
+		await this.readUsage();
+		let next = 0;
+		const logins = await this.ctx.storage.list({ prefix: "login:" });
+		const ended = [...logins].filter(([, until]) => until <= Date.now()).map(([k]) => k);
+		for (let i = 0; i < ended.length; i += 128) await this.ctx.storage.delete(ended.slice(i, i + 128));
+		if ((await this.used()).bytes >= this.limit("all")) {
+			const open = [...logins.keys()].filter((k) => !ended.includes(k));
+			const done = await Promise.all(open.slice(0, REVOKES).map(async (k) => ((await this.revoke(k.slice(6))) ? k : null)));
+			const gone = done.filter(Boolean);
+			if (gone.length) await this.ctx.storage.delete(gone);
+			console.warn(`relay cap: ${gone.length} of ${open.length} logins taken back`);
+			if (open.length > REVOKES && gone.length) next = 5000; // (the rest)
+		}
+		if (next) await this.ctx.storage.setAlarm(Date.now() + next);
+		else await this.watchUsage();
+	}
+	async revoke(user) {
+		try {
+			const r = await fetch(`${this.turnUrl()}/credentials/${encodeURIComponent(user)}/revoke`, {
+				method: "POST", signal: AbortSignal.timeout(10000), headers: { Authorization: `Bearer ${this.env.TURN_KEY_API_TOKEN}` },
+			});
+			await r.body?.cancel();
+			return r.ok;
+		} catch {
+			return false; // (tried again at the next look)
+		}
+	}
+	turnUrl() {
+		return `${this.env.TURN_URL || "https://rtc.live.cloudflare.com/v1/turn"}/keys/${this.env.TURN_KEY_ID}`;
+	}
+	// For the owner (GET /v1/admin/relay).
+	async relayState() {
+		const u = await this.used();
+		return { relay: this.hasRelay(), capped: this.capped(), month: u.month, gb: Math.round(u.bytes / 1e7) / 100, read_gb: Math.round(u.read / 1e7) / 100,
+			read_ago_s: Math.round(u.old / 1000), guessed: u.bytes !== u.read, why: this.usageWhy || "",
+			limits_gb: Object.fromEntries(Object.keys(RELAY_CAP).map((k) => [k, this.limit(k) / 1e9])),
+			logins: (await this.ctx.storage.list({ prefix: "login:" })).size };
+	}
+
 	players() {
 		return this.ctx.getWebSockets().map((ws) => ({ ws, a: ws.deserializeAttachment() || {} }));
 	}
@@ -314,7 +462,15 @@ export class Lobby extends DurableObject {
 				a.version = text(m.version, 32); // ("" from builds before 2026-11-05)
 				a.kind = m.kind === "direct" ? "direct" : ""; // (direct connect's rooms, docs/direct-connect.md: a list of their own)
 				ws.serializeAttachment(a);
-				return send({ t: "welcome", address: a.ip, country: a.country, turn: Boolean(this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN) });
+				// (the relay as last known: asked again behind the answer, never making it wait)
+				// (unless it would say no for want of a figure: the first ever, or a long quiet)
+				if (this.hasRelay() && this.capped()) {
+					const u = await this.used();
+					if (u.bytes >= this.limit("players") && u.bytes !== u.read) await this.readUsage();
+					else this.ctx.waitUntil(this.readUsage());
+				}
+				const back = await this.relayBack();
+				return send({ t: "welcome", address: a.ip, country: a.country, turn: this.hasRelay() && !back, relay_back: back });
 
 			case "list": {
 				// Those waiting for players first, then those in progress with an
@@ -345,7 +501,7 @@ export class Lobby extends DurableObject {
 					country: h.country || "",
 					ms: estimate(a, h),
 				}));
-				return send({ t: "games", games, from, total: open.length, others });
+				return send({ t: "games", games, from, total: open.length, others, relay_back: await this.relayBack() });
 			}
 
 			case "host": {
@@ -450,17 +606,28 @@ export class Lobby extends DurableObject {
 			}
 
 			case "turn": {
-				if (!this.env.TURN_KEY_ID || !this.env.TURN_KEY_API_TOKEN) return send({ t: "error", why: "no relay here" });
+				if (!this.hasRelay()) return send({ t: "error", why: "no relay here" });
+				if (this.capped()) {
+					await this.readUsage();
+					const { bytes } = await this.used();
+					if (bytes >= this.limit("players")) await this.watchUsage();
+					if (bytes >= this.limit("players")) return send({ t: "error", why: "the relay is used up for this month", relay_back: this.nextBill() });
+					if (m.watch && bytes >= this.limit("watchers")) return send({ t: "error", why: "the relay is kept for players for the rest of this month", relay_back: this.nextBill(), kept: true });
+				}
 				const r = await fetch(
-					`https://rtc.live.cloudflare.com/v1/turn/keys/${this.env.TURN_KEY_ID}/credentials/generate-ice-servers`,
+					`${this.turnUrl()}/credentials/generate-ice-servers`,
 					{
 						method: "POST",
 						headers: { Authorization: `Bearer ${this.env.TURN_KEY_API_TOKEN}`, "Content-Type": "application/json" },
-						body: JSON.stringify({ ttl: 86400 }),
+						body: JSON.stringify({ ttl: LOGIN_TTL }),
 					},
 				);
 				if (!r.ok) return send({ t: "error", why: `relay: ${r.status}` });
 				const body = await r.json();
+				// (kept until it ends: taken back past the cap)
+				if (this.capped())
+					for (const s of body.iceServers || []) if (s && s.username) await this.ctx.storage.put(`login:${s.username}`, Date.now() + LOGIN_TTL * 1000);
+				if (this.capped()) await this.watchUsage();
 				return send({ t: "turn", iceServers: body.iceServers });
 			}
 

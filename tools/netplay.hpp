@@ -1050,10 +1050,27 @@ inline std::optional<net::Json> lobby_hello(net::LobbyClient& lobby, uint64_t bu
     return welcome;
 }
 
-// The lobby asked for a login to the relay (Cloudflare's TURN).
-inline net::Json turn_message() {
+// The relay used up for this month (the lobby's cap: docs/netplay.md, "The relay's monthly cap"): the day it is back
+// ("26 January"; empty: it isn't used up), and whether only spectators go without.
+struct RelayCap {
+    std::string back;
+    bool watchers = false;
+};
+// Read from what the lobby says: its welcome, its list, its answer to "turn" (none in an older lobby's).
+inline RelayCap relay_cap(const net::Json& said) {
+    static constexpr const char* kMonths[] = {"January", "February", "March",     "April",   "May",      "June",
+                                              "July",    "August",   "September", "October", "November", "December"};
+    int year = 0, month = 0, day = 0;
+    if (std::sscanf(said["relay_back"].as_string().c_str(), "%4d-%2d-%2d", &year, &month, &day) != 3) return {};
+    if (month < 1 || month > 12 || day < 1 || day > 31) return {};
+    return {std::to_string(day) + " " + kMonths[month - 1], said["kept"].as_bool()};
+}
+
+// The lobby asked for a login to the relay (Cloudflare's TURN). (`watch`: a spectator's, the first to go without)
+inline net::Json turn_message(bool watch) {
     net::Json m = net::Json::object();
     m.set("t", "turn");
+    if (watch) m.set("watch", true);
     return m;
 }
 // The lobby's answer to it: the relay asked for an address with that login. False: no relay in it.
@@ -1079,17 +1096,22 @@ inline bool use_turn(const net::Json& turn, net::Session& session) {
 // The session's addresses on the internet before it is offered or joins:
 // our router's (Cloudflare's STUN), and a relay address (Cloudflare's TURN,
 // credentials from the lobby) if the lobby has one. Up to a few seconds.
-inline void find_addresses(net::LobbyClient& lobby, net::Session& session, bool relay,
-                           const std::function<void(const std::string&)>& log) {
+// Returned: whether the relay is used up (`welcome`: the lobby's, which may say so already).
+inline RelayCap find_addresses(net::LobbyClient& lobby, net::Session& session, const net::Json& welcome, bool watch,
+                               const std::function<void(const std::string&)>& log) {
+    bool relay = welcome["turn"].as_bool();
+    RelayCap cap = relay_cap(welcome);
     // (tests: SPIKEOUT_TEST_NO_RELAY_AT_FIRST: none got here, asked for again later: tools/relay_keeper.hpp)
     if (std::getenv("SPIKEOUT_TEST_NO_RELAY_AT_FIRST")) relay = false;
     if (const auto stun = net::resolve("stun.cloudflare.com")) session.find_public_address({*stun, 3478});
     if (relay) {
-        lobby.send(turn_message());
+        lobby.send(turn_message(watch));
         if (const auto turn = lobby.wait_for("turn", 5000); turn && (*turn)["t"].as_string() == "turn") {
             use_turn(*turn, session);
-        } else if (log) {
-            log("no relay from the lobby");
+        } else {
+            if (turn) cap = relay_cap(*turn);
+            if (!cap.back.empty()) relay = false; // (none to wait for)
+            if (log) log("no relay from the lobby");
         }
     }
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5); // (a relay refused on one port: the next)
@@ -1098,6 +1120,9 @@ inline void find_addresses(net::LobbyClient& lobby, net::Session& session, bool 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     if (log) log(std::string("internet: ") + (session.public_address() ? "our address " + session.public_address()->str() : "no public address") +
                  (session.relay_address() ? ", relay " + session.relay_address()->str() : ""));
+    if (!cap.back.empty())
+        std::printf("net: the relay is %s until %s\n", cap.watchers ? "kept for players" : "used up", cap.back.c_str());
+    return cap;
 }
 
 // Offers the session's game on the lobby (public: in its list; either way

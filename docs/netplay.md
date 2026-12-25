@@ -5295,3 +5295,26 @@ own, so that is three pings missed. The pings still don't wake the lobby: their 
 - "whose" (a host back after losing everyone) is answered as before, the silent ones included.
 
 No change to the game, so every version gets it as the lobby is deployed. Tests: lobby/test (HOST_GONE 8 s there).
+
+### The relay's monthly cap (2026-12-24)
+
+Cloudflare bills what its relay sends to players: $0.05 a GB past 1,000 GB a month. The lobby (lobby/src/index.js,
+RELAY_CAP) stops short of that by the month's real figure (its GraphQL analytics, callsTurnUsageAdaptiveGroups), read at
+most every 10 minutes and only when a login to the relay is asked for:
+
+- 800 GB: spectators get no login. (From a game that says it is watching, "turn" with
+  watch: from after 0.2.2 on.)
+- 900 GB: nobody does ("the relay is used up for this month"; the welcome says there is none). Games on it go on.
+- 980 GB: the logins given out (a day old at most) are taken back; an alarm looks every 10 minutes from 900 GB on.
+
+A figure that can't be read: the last one, plus 2.5 GB for each hour since once it is 20 minutes old, so it stops early
+rather than late. GET /v1/admin/relay (the owner's token) says where it stands. Two secrets turn it on, USAGE_TOKEN (Account
+Analytics, read only) and USAGE_ACCOUNT; without them there is no cap. The month is the bill's, from the
+26th (BILL_DAY, UTC; the dashboard's "Realtime renews on"): from the 1st, 394 GB was read where the bill said 472.
+
+What the player is told: past a limit the lobby gives the day the relay is back (relay_back, in the welcome, the list and
+the refusal; kept: spectators only), and the game says it only where it matters: a line in the join list, the status of a
+room hosted, and a join or a watch that gets no answer (tools::RelayCap). 0.2.2 and older say nothing of it, and see a
+lobby without a relay. Direct games, LAN games and Arcade link rooms that
+reach each other straight are as before. Tests: lobby/test/relay-cap.test.js, Cloudflare played by a server there. Not
+tried live: whether a login taken back ends a relay already running at once (one that has run out does, by Cloudflare's FAQ).
