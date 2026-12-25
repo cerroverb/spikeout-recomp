@@ -309,7 +309,7 @@ test("reports: the person, the name at that time, once more for the owner to put
 	assert.equal(await why(a, { t: "report", id: b.id, why: 7 }), "message");
 	assert.equal(await why(a, { t: "report", id: b.id, why: 0, block: true }), "ok");
 	assert.equal((await a.next("unfriend")).id, b.id), assert.equal((await b.next("unfriend")).id, a.id);
-	await b.do({ t: "set", name: "BOB" }), b.clear(), c.clear();
+	await b.do({ t: "set", name: "BOB" }), await b.next("me", (m) => m.me.name === "BOB"), await c.next("friend", (m) => m.name === "BOB"); // (each on its own connection, so waited for)
 	const all = await it.admin("/reports"), r = all.at(-1);
 	assert.equal(all.length, before + 1), assert.deepEqual([r.sender, r.about, r.name, r.name_now, r.why], [a.id, b.id, "BO", "BOB", 0]);
 	assert.deepEqual(await it.admin(`/name?id=${b.id}`, "POST"), { done: true });
