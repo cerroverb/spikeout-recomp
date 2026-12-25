@@ -9,6 +9,9 @@
 //   create {key, name, pic}   a new account           -> state
 //   login  {key}              a device that knows it  -> state, or error "key"
 //   enter  {key, code}        by the recovery code: this new device added -> state, or error "code"
+//   ticket {key, ticket}      by Discord (below): this new device added -> state, or error "none" (nobody's: a create {.., discord: true}
+//                             over this connection makes an account with it)
+//   discord may come before them, over the same connection
 //   state {ping, me, friends, requests, sent}
 //     me       {id, name, pic, code, country, show_country, online, join, devices, recovery, discord, renamed}
 //     friends  [{id, name, pic, tail, country, online, kind, stage, join, ago, nick, since, fresh}]
@@ -20,6 +23,10 @@
 //   report {id, why: 0-2[, block]}               blocked -> blocked {players}
 //   doing {kind: "", "alone", "room" or "direct", stage}  (what this device plays)
 //   recovery -> recovery {code}  (a new one, told once; the old one stops)
+//   discord {port, path} -> discord {url}   the player's browser to be sent to url (src/discord.js); once done there it comes to
+//                             http://127.0.0.1:port/path?ticket=..., or ?no=(cancelled, fault or ended). Asked again: the one before is over
+//   ticket {ticket}           logged in: that Discord is a way into this account now, in place of any other; error "taken": it is another's
+//   unlink                    no longer
 //   others (log out the other devices)           forget (this device; refused without another way in)       delete
 // Each answered by ok {to}, or error {to, why[, wait: seconds]}; what changed comes to every device of the account:
 //   me {...}, friend {id, ... what changed}, unfriend {id}, request {...}, norequest {id}, sent {...}, nosent {id}
@@ -29,6 +36,7 @@
 // A decline or a block is never told: the request stays among the sender's as if waiting. Nothing sent here may differ.
 
 import { DurableObject } from "cloudflare:workers";
+import { discordPage } from "./discord.js";
 import { clean, fine } from "./names.js";
 
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // (32: no I, O, 0, 1)
@@ -52,11 +60,13 @@ const OFTEN = {
 	name: [5, DAY],
 	set: [100, DAY],
 	recovery: [10, DAY],
+	discord: [30, DAY], // (by address before a login)
 	report: [20, DAY],
 };
 // The day's limit, well below what Cloudflare gives the whole lobby for nothing (100,000 requests, 5 M rows read, 100,000
 // written): past it the friends rest until midnight UTC and the rooms go on.
 const CAP = { requests: 40000, reads: 2_000_000, writes: 50_000 };
+const BROWSER = 10 * 60e3, TICKET = 2 * 60e3, FOUND = 30 * 60e3; // (ms: to log in on Discord's page, to use the ticket, to make an account with it)
 // In memory only, against one that never stops: messages an account a day, connections an address a minute and a day.
 const FLOOD = { messages: 3000, minute: 30, day: 1000 };
 
@@ -109,7 +119,7 @@ export class Friends extends DurableObject {
 			`accounts (id TEXT PRIMARY KEY, name TEXT, pic INTEGER, code TEXT UNIQUE, country TEXT, show_country INTEGER DEFAULT 1, online INTEGER DEFAULT 1,
 				joinable INTEGER DEFAULT 1, renamed INTEGER DEFAULT 0, seen INTEGER, made INTEGER) WITHOUT ROWID`,
 			`devices (key TEXT PRIMARY KEY, account TEXT, at INTEGER) WITHOUT ROWID`,
-			`logins (kind TEXT, what TEXT, account TEXT, PRIMARY KEY (kind, what)) WITHOUT ROWID`, // (kind: recovery; discord later)
+			`logins (kind TEXT, what TEXT, account TEXT, PRIMARY KEY (kind, what)) WITHOUT ROWID`, // (kind: recovery or discord; what: a hash)
 			`friends (account TEXT, friend TEXT, nick TEXT DEFAULT '', since INTEGER, fresh INTEGER DEFAULT 0, PRIMARY KEY (account, friend)) WITHOUT ROWID`,
 			// (quiet: not shown to who it is for until then, declined or blocked; live: 0 cancelled by the sender, kept for its quiet)
 			`requests (target TEXT, sender TEXT, at INTEGER, quiet INTEGER DEFAULT 0, live INTEGER DEFAULT 1, PRIMARY KEY (target, sender)) WITHOUT ROWID`,
@@ -196,7 +206,7 @@ export class Friends extends DurableObject {
 		if (!this.env.FRIENDS_TEST && (seen.n > FLOOD.minute || seen.all > FLOOD.day)) return new Response("too many", { status: 429, headers: { "Retry-After": "300" } });
 		const [client, server] = Object.values(new WebSocketPair());
 		this.ctx.acceptWebSocket(server);
-		server.serializeAttachment({ id: "", key: "", address, country: (request.cf && request.cf.country) || "", at: now, heard: now });
+		server.serializeAttachment({ id: "", key: "", address, country: (request.cf && request.cf.country) || "", at: now, heard: now, origin: new URL(request.url).origin });
 		if (!this.sweeping && !(await this.ctx.storage.getAlarm())) await this.sweepLater();
 		this.sweeping = true;
 		return new Response(null, { status: 101, webSocket: client });
@@ -212,7 +222,7 @@ export class Friends extends DurableObject {
 		for (const ws of this.ctx.getWebSockets()) {
 			const a = ws.deserializeAttachment() || {};
 			const pong = this.ctx.getWebSocketAutoResponseTimestamp(ws);
-			if (now - Math.max(a.heard || 0, pong ? pong.getTime() : 0) > gone || (!a.id && now - (a.at || 0) > gone)) this.left(ws), this.end(ws);
+			if (now - Math.max(a.heard || 0, pong ? pong.getTime() : 0) > gone || (!a.id && now - Math.max(a.at || 0, a.discord?.until || 0, a.found?.until || 0) > gone)) this.left(ws), this.end(ws);
 		}
 		if (this.q(`SELECT value FROM settings WHERE name = 'swept'`)[0]?.value !== this.day) {
 			this.q(`INSERT OR REPLACE INTO settings (name, value) VALUES ('swept', ?)`, this.day);
@@ -271,16 +281,16 @@ export class Friends extends DurableObject {
 		try {
 			a.heard = Date.now();
 			ws.serializeAttachment(a);
-			if (["create", "login", "enter"].includes(m.t)) {
+			if (["create", "login", "enter"].includes(m.t) || (!a.id && ["discord", "ticket"].includes(m.t))) {
 				if (this.entering.has(ws)) throw refuse("message"); // (one at a time: a hash is awaited in there)
 				this.entering.add(ws);
-				try { await this.first(ws, a, m); } finally { this.entering.delete(ws); }
+				try { await (m.t === "discord" ? DOES.discord.call(this, a.address, m, ws) : this.first(ws, a, m)); } finally { this.entering.delete(ws); }
 			}
 			else {
 				if (!a.id || !this.devices.get(a.id)?.has(ws)) throw refuse("login");
 				if (!Object.hasOwn(DOES, m.t)) throw refuse("message");
 				await DOES[m.t].call(this, a.id, m, ws, a);
-				if (!["find", "blocked", "recovery"].includes(m.t)) this.tell(ws, { t: "ok", to: m.t });
+				if (!["find", "blocked", "recovery", "discord"].includes(m.t)) this.tell(ws, { t: "ok", to: m.t });
 				if (m.t === "forget" || m.t === "delete") this.end(ws);
 			}
 		} catch (e) {
@@ -321,21 +331,33 @@ export class Friends extends DurableObject {
 			this.spend("create", a.address);
 			this.q(`INSERT INTO accounts (id, name, pic, code, country, seen, made) VALUES (?, ?, ?, ?, ?, ?, ?)`, id, name, picture(m.pic), code, a.country, now, now);
 			this.q(`INSERT INTO devices (key, account, at) VALUES (?, ?, ?)`, key, id, now);
+			// (with the Discord nobody had; if another device has linked it since, the account is made without)
+			if (m.discord === true && a.found?.until > now && !this.withDiscord(a.found.what)) this.q(`INSERT INTO logins (kind, what, account) VALUES ('discord', ?, ?)`, a.found.what, id);
 		} else {
 			if (id) throw refuse("have");
-			this.may("enter", a.address);
-			const login = code && this.q(`SELECT account FROM logins WHERE kind = 'recovery' AND what = ?`, what)[0];
-			if (!login) {
-				this.spend("enter", a.address);
-				throw refuse("code");
+			if (m.t === "ticket") {
+				const discord = this.redeem(ws, a, m);
+				id = this.withDiscord(discord);
+				if (!id) {
+					a.found = { what: discord, until: now + FOUND }, ws.serializeAttachment(a);
+					throw refuse("none");
+				}
+			} else {
+				this.may("enter", a.address);
+				const login = code && this.q(`SELECT account FROM logins WHERE kind = 'recovery' AND what = ?`, what)[0];
+				if (!login) {
+					this.spend("enter", a.address);
+					throw refuse("code");
+				}
+				id = login.account;
 			}
-			id = login.account;
 			const had = this.q(`SELECT key FROM devices WHERE account = ? ORDER BY at`, id);
 			for (const old of had.slice(0, Math.max(0, had.length + 1 - MOST.devices))) this.dropDevice(id, old.key);
 			this.q(`INSERT OR REPLACE INTO devices (key, account, at) VALUES (?, ?, ?)`, key, id, now);
 		}
 		if (a.id || ws.readyState !== WebSocket.OPEN) return; // (gone while the hash was made)
 		a.id = id, a.key = key;
+		delete a.discord, delete a.found;
 		ws.serializeAttachment(a);
 		const alone = !this.devices.has(id);
 		this.attach(id, ws);
@@ -357,7 +379,47 @@ export class Friends extends DurableObject {
 		});
 		if (friends.some((f) => f.fresh)) this.q(`UPDATE friends SET fresh = 0 WHERE account = ? AND fresh = 1`, id);
 		if ((alone || moved) && me.online) this.tellFriends(id, me, friends);
-		if (m.t === "enter") this.tellMe(id);
+		if (m.t === "enter" || m.t === "ticket") this.tellMe(id);
+	}
+
+	// ---- Discord (src/discord.js) ----
+	// Each login is a note at the connection that asked: nothing of it is stored, and it goes with the connection.
+	withDiscord(what) {
+		return this.q(`SELECT account FROM logins WHERE kind = 'discord' AND what = ?`, what)[0]?.account;
+	}
+	discordOf(state) {
+		for (const ws of this.ctx.getWebSockets()) {
+			const a = ws.deserializeAttachment() || {};
+			if (a.discord?.state === state && a.discord.until > Date.now() && ws.readyState === WebSocket.OPEN) return { ws, a };
+		}
+		return null;
+	}
+	// The browser is back from Discord's page: once only.
+	discordCame(state) {
+		this.charge(1);
+		const it = !this.off && !this.full() && this.discordOf(state), d = it && it.a.discord;
+		if (!d || !d.verifier) return null;
+		const { verifier, back } = d;
+		delete d.verifier;
+		it.ws.serializeAttachment(it.a);
+		return { verifier, back, origin: it.a.origin };
+	}
+	// Whose Discord it is: the ticket for the game that asked.
+	async discordIs(state, number) {
+		this.charge(1);
+		const what = await hash("discord", number), it = this.discordOf(state);
+		if (!it) return "";
+		const ticket = hex(crypto.getRandomValues(new Uint8Array(32)));
+		it.a.discord = { ticket, what, until: Date.now() + TICKET };
+		it.ws.serializeAttachment(it.a);
+		return ticket;
+	}
+	redeem(ws, a, m) {
+		const d = a.discord;
+		if (!d || !d.ticket || m.ticket !== d.ticket || d.until < Date.now()) throw refuse("ended");
+		delete a.discord;
+		ws.serializeAttachment(a);
+		return d.what;
 	}
 	dropDevice(id, key) {
 		this.q(`DELETE FROM devices WHERE key = ?`, key);
@@ -596,6 +658,30 @@ const DOES = {
 		this.q(`DELETE FROM logins WHERE account = ? AND kind = 'recovery'`, id);
 		this.q(`INSERT INTO logins (kind, what, account) VALUES ('recovery', ?, ?)`, what, id);
 		this.tell(ws, { t: "recovery", code });
+		this.tellMe(id);
+	},
+	async discord(who, m, ws) { // (who: the account, or the address before a login)
+		if (!this.env.DISCORD_APP) throw refuse("later");
+		if (!Number.isInteger(m.port) || m.port < 1024 || m.port > 65535 || typeof m.path !== "string" || !/^[0-9a-f]{32}$/.test(m.path)) throw refuse("message");
+		this.may("discord", who), this.spend("discord", who);
+		const some = () => hex(crypto.getRandomValues(new Uint8Array(32))), state = some(), verifier = some();
+		const url = await discordPage(this.env, ws.deserializeAttachment().origin, state, verifier);
+		const a = ws.deserializeAttachment(); // (as it is now: other messages came while the hash was made)
+		a.discord = { state, verifier, back: `http://127.0.0.1:${m.port}/${m.path}`, until: Date.now() + BROWSER };
+		delete a.found;
+		ws.serializeAttachment(a);
+		this.tell(ws, { t: "discord", url });
+	},
+	ticket(id, m, ws, a) {
+		const what = this.redeem(ws, a, m), whose = this.withDiscord(what);
+		if (whose && whose !== id) throw refuse("taken");
+		if (whose) return;
+		this.q(`DELETE FROM logins WHERE account = ? AND kind = 'discord'`, id);
+		this.q(`INSERT INTO logins (kind, what, account) VALUES ('discord', ?, ?)`, what, id);
+		this.tellMe(id);
+	},
+	unlink(id) {
+		this.q(`DELETE FROM logins WHERE account = ? AND kind = 'discord'`, id);
 		this.tellMe(id);
 	},
 	others(id, m, ws, a) {

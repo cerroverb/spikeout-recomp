@@ -1,6 +1,8 @@
 // The friends list's client (src/net/friends.hpp) driven by typed commands, in place of the menu: for tests
 // (lobby/test/friends-client.test.js) and for trying the lobby by hand.
 //
+// discord (log in with it, or link it; its page is in the view), nodiscord (stop that), createwith NAME PIC, unlink.
+//
 //   friendstool KEY_FILE [--url ws://127.0.0.1:8787/v1/lobby] [--wait-scale 0.01]
 //
 // Commands, a line each: create NAME [PIC], enter CODE, find CODE, ask CODE, accept|decline|cancel|remove|block|unblock ID,
@@ -38,12 +40,14 @@ Json shown(const FriendsClient::View& v) {
         o.set("id", s.id), o.set("name", s.name), o.set("pic", s.pic);
         saved.push(o);
     }
-    j.set("saved", saved);
+    j.set("saved", saved), j.set("page", v.page);
+    static constexpr const char* kDiscord[] = {"", "starting", "browser", "finding", "nobody"};
+    j.set("discord", kDiscord[static_cast<int>(v.discord)]);
     const auto& me = v.list.me;
     Json m = Json::object();
     m.set("id", me.id), m.set("name", me.name), m.set("pic", me.pic), m.set("code", me.code), m.set("country", me.country);
     m.set("devices", me.devices), m.set("online", me.online), m.set("join", me.join), m.set("show_country", me.show_country);
-    m.set("recovery", me.recovery), m.set("renamed", me.renamed);
+    m.set("recovery", me.recovery), m.set("renamed", me.renamed), m.set("discord", me.discord);
     j.set("me", m);
     Json friends = Json::array();
     for (const auto& f : v.list.friends) {
@@ -111,6 +115,10 @@ int main(int argc, char** argv) {
             if (what == "quit") return 0;
             else if (what == "create") client.create(a, std::atoi(b.c_str()));
             else if (what == "enter") client.enter(a);
+            else if (what == "discord") client.discord();
+            else if (what == "nodiscord") client.stop_discord();
+            else if (what == "createwith") client.create(a, std::atoi(b.c_str()), true);
+            else if (what == "unlink") client.unlink_discord();
             else if (what == "find") client.find(a);
             else if (what == "ask") client.ask(a);
             else if (what == "accept") client.accept(a);

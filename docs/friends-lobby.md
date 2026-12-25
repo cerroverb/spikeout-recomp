@@ -1,8 +1,8 @@
 # The friends list: the lobby's part and the game's client
 
-The lobby keeps accounts, friends and who is online (step A); the game has the connection to it (step B). The panel in the
-menu is not written yet, so no player can make an account. Code: `lobby/src/friends.js` (its messages are listed at the
-top), `lobby/src/names.js`, `src/net/friends.*`, `tools/friendstool.cpp`.
+The lobby keeps accounts, friends and who is online; the game has a connection to it and a panel in its menu. The live lobby
+has none of it yet. Code: `lobby/src/friends.js` (its messages are listed at the top), `lobby/src/discord.js`,
+`lobby/src/names.js`, `src/net/friends.*`, `src/net/browser_back.*`, `src/ui/friends_panel.*`, `tools/friendstool.cpp`.
 
 A Durable Object of its own, `Friends`, beside the rooms' `Lobby`: its own database, connections (`/v1/friends`) and daily
 limit. A fault or a full day there never stops anyone hosting or joining. Games themselves never touch it.
@@ -10,7 +10,7 @@ limit. A fault or a full day there never stops anyone hosting or joining. Games 
 ## What it keeps
 
 Accounts (name, a picture's number, country unless hidden, friend code, three switches, last seen), a hash of each device's
-key, a hash of the recovery code, friends and nicknames, requests, blocks, reports, and counts for the limits (by account, or
+key, a hash of the recovery code and of a linked Discord account's number, friends and nicknames, requests, blocks, reports, and counts for the limits (by account, or
 by a hash of the address). Never: email, the keys or codes themselves, addresses. Who is online is not stored, only when an
 account was last seen. Deleting an account removes every row that names it (Cloudflare can still restore the database as it
 was up to 30 days before).
@@ -27,6 +27,36 @@ was up to 30 days before).
   player does after.
 - Several devices: online once; the game started last is shown; a change goes to every device at once.
 - A device not heard from for 90 s is gone (it sends "ping" every 30 s, which Cloudflare doesn't charge).
+
+## Logging in with Discord
+
+A way into an account from another device, beside the recovery code. No password, no secret in the game, and nothing of Discord's
+kept but a hash of the account's number (scope `identify`; name and picture come with it and are dropped).
+
+1. The game opens a web page address on its own computer only (`net::BrowserBack`: 127.0.0.1, any free port, a random path) and
+   tells the lobby (`discord {port, path}`). The lobby answers with Discord's page, and the game opens it in the browser. The game
+   opens no address but Discord's.
+2. Discord sends the browser to the lobby (`/v1/friends/discord`). The lobby reads the number with the code Discord gave (PKCE:
+   the code is no use to anyone else), gives the token up at once, and sends the browser on to the game's own address with a ticket.
+3. The game sends the ticket. Logged in: that Discord is linked, in place of any before; one that is another account's is
+   refused. Not logged in: this device is let into its account, or, if it is nobody's, an account can be made with it.
+
+- **A ticket works once, within 2 minutes, only over the connection that asked.** So a login link sent to someone else
+  logs nobody in (the ticket goes to the computer the browser is on), and a ticket pushed at a game from a web page does nothing.
+- 10 minutes for the player at Discord's page; asked again, the page before is over. 30 tries a day for an account or an address.
+- An attempt is a note at the connection: nothing in the database, gone with the connection.
+- Not on the iPad yet: a game asleep behind Safari can't be come back to this way.
+- `/privacy` (`lobby/src/privacy.js`) says what is kept, opened from the login page. Keep it true.
+
+**The application**, made once by the owner on their own Discord account; until its number is in `lobby/wrangler.jsonc`
+(`DISCORD_APP`), the game says "Discord login is not on yet":
+
+1. discord.com/developers/applications, New Application, a name (players see it on Discord's page).
+2. OAuth2: under Redirects add `https://spikeout-lobby.spikeout-lobby.workers.dev/v1/friends/discord`; Public Client on.
+3. General Information: an icon if wanted. The Privacy Policy URL `https://spikeout-lobby.spikeout-lobby.workers.dev/privacy` was refused
+   ("not allowed", 2026-12-25, the page not live yet): try again once it is, else the same text on GitHub.
+4. The Application ID (public) into `DISCORD_APP`. No secret is needed. (If one is ever wanted: `npx wrangler secret put
+   DISCORD_SECRET`, typed by the owner.)
 
 ## Names
 
@@ -130,7 +160,10 @@ With the ADMIN_TOKEN, under `/v1/admin/friends`: today's use; `?off=1` turns the
 ## Tests
 
 `npm test` in `lobby/` (all on this machine): `friends.test.js`, `friends-limit.test.js`, `names.test.js`,
-`friends-client.test.js` (the game's client against this lobby, once friendstool is built), and the rooms' own. In the
-game's tests: `tests/test_friends.cpp` (the list as the messages make it).
-Not tried: the real Cloudflare (nothing deployed), a real sleep of its object, thousands connected at once.
-Not written: logging in with Discord (step F), invites, joining and watching a friend's game.
+`discord.test.js` (against a stand-in for Discord, `test/lib/fake-discord.js`), `friends-client.test.js` (the game's client
+against this lobby, once friendstool is built), and the rooms' own. In the game's tests: `tests/test_friends.cpp` (the list as the
+messages make it, the browser's way back). The window: `SPIKEOUT_TEST_DISCORD` (the stand-in's address), `SPIKEOUT_TEST_OPEN=FILE`
+(pages to open go in this file, no browser).
+Not tried: the real Discord (how it answers a player who says no, and giving a token up without a secret, are not in its
+documentation), the real Cloudflare (nothing deployed), a real sleep of its object, thousands connected at once.
+Not written: Discord on the iPad, invites, joining and watching a friend's game.

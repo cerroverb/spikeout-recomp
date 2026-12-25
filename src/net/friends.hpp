@@ -5,6 +5,7 @@
 // The game's thread only looks (view, next_answer, next_notice) and asks (the actions): none of it waits.
 #pragma once
 
+#include "net/browser_back.hpp"
 #include "net/json.hpp"
 #include "net/lobby.hpp"
 
@@ -80,6 +81,9 @@ public:
         std::string id{}, name{};
         int pic = 0;
     };
+    // A login with Discord on its way (discord()): asked of the lobby; the player at Discord's page (View::page); back
+    // from it; nobody's account, waiting for create(.., true).
+    enum class Discord { none, starting, browser, finding, nobody };
     struct View {
         State state = State::no_account;
         std::vector<Saved> saved; // (the last one logged out first)
@@ -87,6 +91,8 @@ public:
         Clock::time_point again{};
         bool known = false; // the list has been told once (kept while not connected)
         FriendsList list;
+        Discord discord = Discord::none;
+        std::string page; // (Discord's, to be opened in the browser)
         uint64_t version = 0; // (another with each change)
     };
     // An action's end: `to` its name ("create", "ask" ...), why "" if done, else the lobby's word (friends.js) or
@@ -107,6 +113,7 @@ public:
     explicit FriendsClient(Options options);
     ~FriendsClient();
     static bool available() { return LobbyClient::available(); }
+    std::string privacy_page() const; // (the lobby's page about what is kept)
 
     View view() const;
     uint64_t version() const { return version_; } // (view()'s, without the copy)
@@ -114,8 +121,15 @@ public:
     std::optional<FriendsList::Notice> next_notice();
 
     // Getting an account, or back into one. One at a time; answered as the others.
-    void create(const std::string& name, int pic);
+    // (with_discord: with the Discord just found to be nobody's; "ended" if that is over)
+    void create(const std::string& name, int pic, bool with_discord = false);
     void enter(const std::string& recovery_code);
+    // By Discord: logs in where there is no account here, else makes that Discord a way into this account. The game opens
+    // View::page once it is there. Answered "discord": "" done; "none": it is nobody's (create, or stop); "taken": another
+    // account's; "cancelled", "ended", "fault", "later" (not on yet), or as the others.
+    void discord();
+    void stop_discord(); // (not answered)
+    void unlink_discord() { act("unlink"); }
     // Logged out on this device only, the key kept beside the key file (KEY_FILE.saved); and back in. Answered "leave", "back".
     void leave();
     void back(const std::string& id);
@@ -158,8 +172,14 @@ private:
     struct Entry { // (create or enter, waiting for its answer)
         std::string kind, name, code;
         int pic = 0;
+        bool with_discord = false;
     };
 
+    bool ask_discord(Json& m);               // (locked)
+    void discord_over();                     // (locked)
+    void discord_failed(const std::string& why, int wait = 0); // (locked)
+    bool browser(const std::shared_ptr<LobbyClient>& link, Clock::time_point now); // (locked)
+    Json entry_message() const;              // (locked)
     void act(const std::string& what, Json m = Json::object());
     void act(const std::string& what, const std::string& field, const std::string& value);
     void send_doing();                      // (locked)
@@ -190,6 +210,9 @@ private:
     Key key_;
     std::vector<Kept> saved_;
     std::optional<Entry> entry_;
+    BrowserBack back_;
+    Clock::time_point discord_until_{};
+    Clock::time_point entered_{}; // (when the entry was last sent)
     std::shared_ptr<LobbyClient> link_;
     std::vector<Asked> asked_;
     std::deque<Answer> answers_;

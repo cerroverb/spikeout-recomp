@@ -223,7 +223,7 @@ void FriendsPanel::row(const std::string& key, const std::string& cls, const std
 }
 
 void FriendsPanel::act(const char* name, const std::string& text, std::function<void()> press, const std::string& value, const std::string& detail) {
-    row(text, detail.empty() ? "a" : "", icon(name) + label(text, detail) + (value.empty() ? "" : "<span class=\"val\">" + escape(value) + "</span>"), std::move(press));
+    row(text, detail.empty() ? "a" : "", icon(name, name == std::string("discord") ? " own" : "") + label(text, detail) + (value.empty() ? "" : "<span class=\"val\">" + escape(value) + "</span>"), std::move(press));
 }
 
 void FriendsPanel::toggle(const char* name, const std::string& text, bool on, const char* what) {
@@ -415,10 +415,15 @@ void FriendsPanel::no_account(const net::FriendsClient::View& v) {
     if (v.logged_out == "deleted") words("This account was deleted on another device.");
     else if (v.logged_out == "others") words("You were logged out from another device.");
     else if (v.logged_out == "key") words("This device is logged out of its account.");
-    auto log_in = [this] { go({.page = Page::code_in}); };
+    auto log_in = [this] { go({.page = Page::login}); };
     if (v.saved.empty()) {
-        centre("people", "Play with your friends", "");
-        for (const auto& [i, t] : {std::pair{"add-player", "Add them by friend code"}, std::pair{"eye", "See who is online"}, std::pair{"join", "See what they play"}})
+        if (have_faces) { // (three of the fighters)
+            rml_ += "<div class=\"trio\">";
+            for (const auto& [pic, cls] : {std::pair{6, "side"}, std::pair{5, "mid"}, std::pair{7, "side"}})
+                rml_ += "<div class=\"" + std::string(cls) + "\" style=\"decorator: image(face-" + std::to_string(pic) + "-large cover);\"></div>";
+            rml_ += "</div><div class=\"wt\" style=\"text-align: center;\">Play with your friends</div>";
+        } else centre("people", "Play with your friends", "");
+        for (const auto& [i, t] : {std::pair{"people", "See who is online"}, std::pair{"add-player", "Add them by friend code"}, std::pair{"join", "See what they play"}})
             rml_ += "<div class=\"wl\">" + icon(i) + "<span>" + t + "</span></div>";
         main_button("", "Create account", [this] {
             At at{.page = Page::create};
@@ -431,12 +436,12 @@ void FriendsPanel::no_account(const net::FriendsClient::View& v) {
         rml_ += "<div style=\"height: 34dp;\"></div>" + face(s.pic, "saved") + "<div class=\"wt\" style=\"text-align: center;\">" + escape(s.name) +
                 "</div><div class=\"pn\" style=\"text-align: center;\">You are logged out. Friends see you as offline.</div>";
         main_button("", "Log back in", [this, id = s.id] { client_.back(id); });
-        quiet_button("Use another account", [this] { go({.page = Page::code_in, .name = "saved"}); });
+        quiet_button("Use another account", log_in);
     } else {
         section("Log back in as");
         for (const auto& s : v.saved)
             row("saved " + s.id, "", face(s.pic) + label(s.name, "On this device") + "<span class=\"val\">&gt;</span>", [this, id = s.id] { client_.back(id); });
-        main_button("", "Use another account", [this] { go({.page = Page::code_in, .name = "saved"}); });
+        main_button("", "Use another account", log_in);
     }
 }
 
@@ -499,7 +504,7 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
     case Page::account: {
         const int others = std::max(0, me.devices - 1);
         section("Log in on another device with");
-        act("key", "Recovery code", [this] { go({.page = view_.list.me.recovery ? Page::code_have : Page::code_new}); }, me.recovery ? "Made" : "Make", "16 letters and numbers");
+        login_ways();
         if (!me.recovery && !me.discord) words("Set one up, or you lose this account with this device.");
         section("This device");
         act("out", "Log out", [this] { client_.leave(); });
@@ -539,17 +544,21 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
     case Page::remove:
         if (me.recovery || me.discord) {
             who(me.name, me.pic, {"Leaves this device only"});
-            words("Your account and friends are kept. You will need your recovery code to log back in. Do you have it?");
-            act("key", "Make a new code", [this] { go({.page = Page::code_new}); });
+            if (me.discord) words(std::string("Your account and friends are kept. Log back in with Discord") + (me.recovery ? " or your recovery code." : "."));
+            else {
+                words("Your account and friends are kept. You will need your recovery code to log back in. Do you have it?");
+                act("key", "Make a new code", [this] { go({.page = Page::code_new}); });
+            }
             main_button("", "Remove from this device", [this] { busy_ = "forget", client_.forget_device(); });
         } else {
             centre("warn", "You could not get back in", "This account has no way to log in yet. Set one up first, or " + me.name + " and your friends are lost for good.");
-            act("key", "Recovery code", [this] { go({.page = Page::code_new}); }, "Make", "16 letters and numbers");
+            login_ways();
         }
         break;
     case Page::others:
         who(me.name, me.pic, {"Logged in on " + std::to_string(std::max(0, me.devices - 1)) + " other device" + (me.devices == 2 ? "" : "s")});
-        words(me.recovery || me.discord ? "They need your recovery code to log back in." : "They could not log back in: this account has no recovery code yet.");
+        if (!me.recovery && !me.discord) words("They could not log back in: this account has no login set up yet.");
+        else words(std::string("They need ") + (me.discord ? me.recovery ? "Discord or your recovery code" : "Discord" : "your recovery code") + " to log back in.");
         if (me.recovery) {
             words("Someone knows your code? Make a new one.");
             act("key", "Make a new code", [this] { go({.page = Page::code_new}); });
@@ -605,8 +614,6 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         slots(at.text, 4, !at.bad.empty());
         code_keys();
         words(at.bad.empty() ? "It has no 0, 1, O or I." : at.bad, !at.bad.empty());
-        if (at.name == "saved")
-            act("user-plus", "Create a new account", [this] { pages_.back() = {.page = Page::create}, dirty_ = true; });
         main_button("", "Log in", [this] { send_code(); });
         break;
     case Page::create:
@@ -628,7 +635,7 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         });
         words("Share it to add friends.");
         section("Keep your account");
-        act("key", "Recovery code", [this] { go({.page = view_.list.me.recovery ? Page::code_have : Page::code_new}); }, me.recovery ? "Made" : "Make", "16 letters and numbers");
+        login_ways();
         words("For a new or lost device. Or later, in Account.");
         main_button("", "Go to friends", [this] { home(0); });
         break;
@@ -651,12 +658,67 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         });
         break;
     }
+    case Page::discord: {
+        const bool in = at.name == "in";
+        rml_ += "<div class=\"cen\">" + icon("discord", " own") + "<div class=\"wt\">Look at your browser</div><div class=\"pn\">" +
+                (in ? "Log in on Discord's page." : "Say yes on Discord's page.") + "</div><div class=\"dts\"><div></div><div class=\"d1\"></div><div class=\"d2\"></div></div></div>";
+        act("again", "Open the page again", [this] { if (!view_.page.empty() && host_.open_page) host_.open_page(view_.page); });
+        act("x", "Cancel", [this] { back(); });
+        if (!in) words("Only for login. Your Discord name stays private.");
+        break;
+    }
+    case Page::linked:
+        rml_ += "<div class=\"cen\">" + icon("discord", " own") + "<div class=\"wt\">Linked</div><div class=\"pn\">You can log in with Discord on any device.</div></div>";
+        act("unlink", "Unlink", [this] { busy_ = "unlink", client_.unlink_discord(); });
+        if (!me.recovery) words("This is your only way to log in on another device.");
+        break;
+    case Page::nobody:
+        rml_ += "<div class=\"cen\">" + icon("discord", " own") + "<div class=\"wt\">No account found</div><div class=\"pn\">This Discord is not linked to an account here.</div></div>";
+        act("discord", "Try another Discord", [this] { pages_.pop_back(), start_discord(); });
+        act("key", "Use a recovery code", [this] { pages_.back() = {.page = Page::code_in}, dirty_ = true; });
+        words("Made an account on another device? Link Discord there first, in Account.");
+        main_button("", "Create account", [this] {
+            At make{.page = Page::create, .id = "discord"};
+            make.text = host_.player_name && view_.saved.empty() ? net::names::clean(host_.player_name()) : "";
+            go(make);
+        });
+        break;
+    case Page::login:
+        section("Log in with");
+        if (host_.discord) act("discord", "Discord", [this] { start_discord(); }, ">", "Opens your browser");
+        act("key", "Recovery code", [this] { go({.page = Page::code_in}); }, ">", "16 letters and numbers");
+        words("Set up first on your other device, in Account.");
+        if (host_.discord) words("Discord is for ages 13 and up.");
+        if (host_.open_page) act("shield", "Privacy", [this] { host_.open_page(client_.privacy_page()); });
+        if (!view_.saved.empty()) {
+            section("Or start again");
+            act("user-plus", "Create a new account", [this] { go({.page = Page::create}); });
+        }
+        break;
     case Page::letters: {
         letter_page(at);
         main_button("", "OK", [this] { back(); }); // (B the same: nothing typed is lost)
         break;
     }
     }
+}
+
+// The ways back into this account from another device.
+void FriendsPanel::login_ways() {
+    const auto& me = view_.list.me;
+    const bool discord = host_.discord || me.discord;
+    if (discord)
+        act("discord", "Discord", [this] {
+            if (view_.list.me.discord) go({.page = Page::linked});
+            else start_discord();
+        }, me.discord ? "Linked" : "Link", "One press on a new device");
+    act("key", "Recovery code", [this] { go({.page = view_.list.me.recovery ? Page::code_have : Page::code_new}); }, me.recovery ? "Made" : "Make",
+        discord ? "Works without Discord" : "16 letters and numbers");
+}
+
+void FriendsPanel::start_discord() {
+    go({.page = Page::discord, .name = view_.state == State::no_account ? "in" : ""});
+    client_.discord();
 }
 
 // ---- The letter pages (a controller) ----
@@ -813,7 +875,7 @@ void FriendsPanel::header() {
     const bool tabs = pages_.empty() && s != State::no_account && s != State::resting && s != State::turned_off;
     static const std::string kTitles[] = {"", "Nickname", "Report player", "", "Account", "Recovery code", "Recovery code", "Recovery code", "Add friend", "Friend code",
                                           "Add friend", "Request sent", "Other devices", "Remove account", "Delete account", "Blocked players", "Name and picture", "Create account",
-                                          "Account ready", "Name", "Unsaved changes"};
+                                          "Account ready", "Name", "Unsaved changes", "Discord", "Discord", "Log in", "Log in"};
     const bool made = !pages_.empty() && pages_.back().page == Page::made;
     std::string id = tabs ? "tabs" : pages_.empty() ? "none" : "page" + std::to_string(static_cast<int>(pages_.back().page));
     const bool shown = view_.state == State::online && view_.list.me.online;
@@ -870,7 +932,10 @@ void FriendsPanel::build() {
             }
         }
     const bool out = view_.state == State::no_account;
-    std::erase_if(pages_, [&](const At& p) { return out != (p.page == Page::create || p.page == Page::code_in) && p.page != Page::letters; });
+    std::erase_if(pages_, [&](const At& p) { 
+        const bool either = p.page == Page::letters || p.page == Page::discord;
+        return !either && out != (p.page == Page::create || p.page == Page::code_in || p.page == Page::nobody || p.page == Page::login);
+    });
     if (!pages_.empty() && pages_.front().page == Page::letters) pages_.clear();
 
     const std::string id = page_id();
@@ -1021,6 +1086,18 @@ void FriendsPanel::news() {
     while (const auto a = client_.next_answer()) answer(*a);
     while (const auto n = client_.next_notice())
         host_.say(upper(n->name) + (n->kind == net::FriendsList::Notice::Kind::new_friend ? " IS YOUR FRIEND NOW" : " WANTS TO BE YOUR FRIEND"));
+    // A login with Discord: its page opened as it comes; stopped once the player has left its pages.
+    if (const auto v = client_.version(); v != news_version_) {
+        news_version_ = v;
+        const auto now = client_.view();
+        discord_on_ = now.discord != net::FriendsClient::Discord::none;
+        if (now.page != page_open_) {
+            page_open_ = now.page;
+            if (!page_open_.empty() && host_.open_page) host_.open_page(page_open_);
+        }
+    }
+    if (discord_on_ && std::none_of(pages_.begin(), pages_.end(), [](const At& p) { return p.page == Page::discord || p.page == Page::nobody; }))
+        discord_on_ = false, client_.stop_discord();
 }
 
 std::string FriendsPanel::error_text(const net::FriendsClient::Answer& a) const {
@@ -1036,7 +1113,12 @@ std::string FriendsPanel::error_text(const net::FriendsClient::Answer& a) const 
     if (w == "theirs") return "Their friends list is full.";
     if (w == "full") return a.to == "ask" ? "20 requests are waiting already." : "The list is full.";
     if (w == "who") return "That player is gone.";
-    if (w == "nologin") return "Make a recovery code first.";
+    if (w == "nologin") return "Set up a login first, in Account.";
+    if (w == "taken") return "That Discord is another account's.";
+    if (w == "later") return "Discord login is not on yet.";
+    if (w == "cancelled") return "Discord login cancelled.";
+    if (w == "ended") return a.to == "create" ? "The Discord login ended. Go back and try again." : "That took too long. Try again.";
+    if (w == "fault" && a.to == "discord") return "Discord did not answer. Try again.";
     if (w == "file") return "The account's file can't be written.";
     if (w == "rest") return "Today's limit is reached. Try tomorrow.";
     if (w == "off") return "Friends are off for now.";
@@ -1050,6 +1132,17 @@ void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
     view_ = client_.view(), seen_version_ = client_.version();
     At* top = pages_.empty() ? nullptr : &pages_.back();
     const auto on = [&](Page p) { return top && top->page == p; };
+    if (a.to == "discord" && on(Page::discord)) {
+        const bool in = top->name == "in";
+        pages_.pop_back(), top = pages_.empty() ? nullptr : &pages_.back();
+        if (host_.to_front) host_.to_front(); // (from the browser)
+        if (a.why == "none") return pages_.push_back({.page = Page::nobody, .chosen = 99});
+        if (a.why.empty()) {
+            if (in) home(0), host_.say("LOGGED IN" + (view_.list.me.name.empty() ? std::string() : " AS " + upper(view_.list.me.name)));
+            else host_.say("DISCORD LINKED");
+            return;
+        }
+    }
     if (!a.why.empty()) {
         if (a.to == "set" || a.to == "nick") leave_ = Leave::stay; // (not saved: the page stays, with why)
         const std::string text = error_text(a);
@@ -1065,6 +1158,7 @@ void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
     }
     if (a.to == "create") pages_ = {At{.page = Page::made}}, tab_ = 0;
     else if (a.to == "enter" || a.to == "back") home(0), host_.say("LOGGED IN" + (view_.list.me.name.empty() ? std::string() : " AS " + upper(view_.list.me.name)));
+    else if (a.to == "unlink") host_.say("DISCORD UNLINKED"), on(Page::linked) ? back() : void();
     else if (a.to == "leave") home(0), host_.say("LOGGED OUT");
     else if (a.to == "forget") home(0), host_.say("ACCOUNT REMOVED FROM THIS DEVICE");
     else if (a.to == "delete") home(0), host_.say("ACCOUNT DELETED");
@@ -1092,7 +1186,7 @@ void FriendsPanel::send_name() {
     at.text = net::names::clean(at.text), dirty_ = true;
     if (at.text.empty()) return host_.say("TYPE A NAME FIRST"), choose(0);
     at.bad.clear();
-    if (at.page == Page::create) return busy_ = "create", client_.create(at.text, at.pic);
+    if (at.page == Page::create) return busy_ = "create", client_.create(at.text, at.pic, at.id == "discord");
     net::Json j = net::Json::object();
     const bool name = at.text != view_.list.me.name, pic = at.pic != view_.list.me.pic;
     if (!name && !pic) return back();

@@ -75,6 +75,8 @@ div { display: block; }
 .row.sel .tg { color: #3a1a10; }
 .row .ic { width: 24dp; height: 24dp; margin: 0 3dp; image-color: #ff9a3c; }
 .row.sel .ic { image-color: #1a0705; }
+.row .ic.own { image-color: #ffffff; } /* (Discord's mark: white or black only) */
+.row.sel .ic.own { image-color: #000000; }
 .val { color: #ff9a3c; font-size: 18dp; margin-left: 8dp; }
 .row.sel .val { color: #1a0705; }
 .flag { width: 20dp; height: 15dp; margin-left: 8dp; border: 1dp #000000; }
@@ -87,6 +89,9 @@ div { display: block; }
 .pt.c .face.round { border-color: #ff9a3c; }
 .face.big { width: 62dp; height: 70dp; line-height: 68dp; font-size: 48dp; }
 .face.saved { width: 96dp; height: 96dp; line-height: 90dp; border: 3dp #6a4a40; border-radius: 48dp; font-size: 60dp; margin: 0 auto 10dp auto; }
+.trio { display: flex; justify-content: center; align-items: center; height: 74dp; margin: 26dp 0 16dp 0; }
+.trio div { box-sizing: border-box; border: 3dp #6a2c16; border-radius: 30dp; width: 60dp; height: 60dp; margin: 0 -12dp; opacity: 0.85; }
+.trio .mid { position: relative; z-index: 1; width: 74dp; height: 74dp; border-color: #ff6a1f; border-radius: 37dp; opacity: 1; }
 .face.pick { width: 50dp; height: 62dp; line-height: 60dp; }
 /* (five fill the row exactly: a wider one would be squeezed and its frame thinner at the sides) */
 .fcs { display: flex; position: relative; height: 70dp; padding: 3dp 10dp; justify-content: space-between; }
@@ -118,6 +123,11 @@ div { display: block; }
 .cen { position: relative; padding-top: 34dp; text-align: center; }
 .cen .ic { width: 62dp; height: 62dp; margin-bottom: 14dp; image-color: #ff9a3c; }
 .cen .ic.own { image-color: #ffffff; }
+@keyframes fwait { 0% { opacity: 0.25; } 30% { opacity: 1; } 60% { opacity: 0.25; } 100% { opacity: 0.25; } }
+.dts { display: flex; justify-content: center; height: 9dp; margin: 2dp 0 18dp 0; }
+.dts div { width: 9dp; height: 9dp; margin: 0 5dp; border-radius: 4.5dp; background-color: #ff9a3c; opacity: 0.25; animation: 1.2s infinite fwait; }
+.dts .d1 { animation: 1.2s 0.2s infinite fwait; }
+.dts .d2 { animation: 1.2s 0.4s infinite fwait; }
 .wt { font-size: 27dp; line-height: 32dp; margin-bottom: 6dp; }
 .wl { display: flex; width: 236dp; height: 38dp; margin: 0 auto; align-items: center; font-size: 19dp; color: #dccac2; text-align: left; }
 .wl .ic { width: 24dp; height: 24dp; margin: 0 14dp 0 0; image-color: #ff9a3c; }

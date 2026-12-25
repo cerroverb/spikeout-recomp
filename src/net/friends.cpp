@@ -22,6 +22,7 @@ constexpr int kPoll = 100;         // ms: how late a message sent or come may be
 constexpr double kQuiet = 75;      // s with nothing heard, pings (30 s) included: the connection is dead
 constexpr double kFirst = 25;      // s for the connection and the first answer
 constexpr double kAnswer = 20;     // s for any other answer
+constexpr double kBrowser = 600;   // s for the player at Discord's page (the lobby's own limit)
 constexpr double kSteady = 60;     // s connected before the waits between tries start from the shortest again
 constexpr double kLongest = 900;   // s between tries at most
 constexpr double kHurry = 10;      // s between tries asked for by the player
@@ -243,6 +244,13 @@ FriendsClient::~FriendsClient() {
     thread_.join();
 }
 
+std::string FriendsClient::privacy_page() const {
+    std::string url = friends_url(options_.url);
+    if (url.starts_with("ws")) url.replace(0, 2, "http");
+    const auto host = url.find("://");
+    return host == std::string::npos ? "" : url.substr(0, url.find('/', host + 3)) + "/privacy";
+}
+
 FriendsClient::View FriendsClient::view() const {
     std::lock_guard guard(lock_);
     View v = view_;
@@ -266,18 +274,70 @@ std::optional<FriendsList::Notice> FriendsClient::next_notice() {
     return n;
 }
 
-void FriendsClient::create(const std::string& name, int pic) {
+void FriendsClient::create(const std::string& name, int pic, bool with_discord) {
     std::lock_guard guard(lock_);
     if (entry_ || view_.state != State::no_account) return answer({.to = "create", .why = "have"});
-    entry_ = Entry{"create", name, "", pic};
+    if (with_discord && view_.discord != Discord::nobody) return answer({.to = "create", .why = "ended"});
+    if (!with_discord && view_.discord != Discord::none) discord_over(), link_.reset();
+    entry_ = Entry{"create", name, "", pic, with_discord};
     wake_.notify_all();
 }
 
 void FriendsClient::enter(const std::string& recovery_code) {
     std::lock_guard guard(lock_);
     if (entry_ || view_.state != State::no_account) return answer({.to = "enter", .why = "have"});
+    if (view_.discord != Discord::none) discord_over(), link_.reset(); // (nobody's: done with)
     entry_ = Entry{"enter", "", recovery_code, 0};
     wake_.notify_all();
+}
+
+void FriendsClient::discord() {
+    std::lock_guard guard(lock_);
+    if (entry_ || view_.discord == Discord::finding) return answer({.to = "discord", .why = "have"});
+    if (view_.state == State::no_account) {
+        discord_over(), link_.reset(); // (one before, given up)
+        view_.discord = Discord::starting;
+        entry_ = Entry{"discord", "", "", 0};
+        ++version_;
+        return wake_.notify_all();
+    }
+    if (view_.state != State::online || !link_) return answer({.to = "discord", .why = "connection"});
+    Json m = Json::object();
+    if (!ask_discord(m)) return answer({.to = "discord", .why = "fault"});
+    asked_.push_back({"discord", Clock::now()});
+    link_->send(m);
+}
+
+void FriendsClient::stop_discord() {
+    std::lock_guard guard(lock_);
+    if (view_.discord == Discord::none) return;
+    discord_over();
+    if (view_.state != State::no_account) return;
+    entry_.reset(), link_.reset(); // (its connection was for this alone)
+    if (!key_.hex.empty()) drop_key(false);
+}
+
+// The way back for the browser opened, and the lobby's message for a page.
+bool FriendsClient::ask_discord(Json& m) {
+    discord_over();
+    if (!back_.open()) return false;
+    m.set("t", "discord"), m.set("port", back_.port()), m.set("path", back_.path());
+    view_.discord = Discord::starting;
+    discord_until_ = Clock::now() + std::chrono::duration_cast<Clock::duration>(Seconds(kBrowser));
+    ++version_;
+    return true;
+}
+
+void FriendsClient::discord_over() {
+    back_.close();
+    view_.page.clear();
+    if (view_.discord != Discord::none) view_.discord = Discord::none, ++version_;
+}
+
+void FriendsClient::discord_failed(const std::string& why, int wait) {
+    discord_over();
+    if (entry_) entry_.reset();
+    answer({.to = "discord", .why = why, .wait = wait});
 }
 
 void FriendsClient::leave() {
@@ -375,6 +435,7 @@ void FriendsClient::give_up_asked() {
 }
 
 void FriendsClient::log_out(const std::string& why, bool keep) {
+    if (view_.discord != Discord::none) discord_failed("connection");
     drop_key(keep);
     view_.list = {}, view_.known = false, view_.logged_out = why;
     notices_.clear();
@@ -407,25 +468,63 @@ void FriendsClient::run() {
     }
 }
 
+Json FriendsClient::entry_message() const {
+    Json m = Json::object();
+    m.set("t", entry_->kind), m.set("key", key_.hex);
+    if (entry_->kind == "create") m.set("name", entry_->name), m.set("pic", entry_->pic), m.set("discord", entry_->with_discord);
+    else m.set("code", entry_->code);
+    return m;
+}
+
+// The player's browser looked for, and an account asked for with a Discord that is nobody's. False: the connection is over.
+bool FriendsClient::browser(const std::shared_ptr<LobbyClient>& link, Clock::time_point now) {
+    if (view_.discord == Discord::nobody && entry_) {
+        if (!new_key(entry_->kind)) return answer({.to = entry_->kind, .why = "file"}), entry_.reset(), true;
+        view_.discord = Discord::finding, entered_ = now;
+        return link->send(entry_message()), true;
+    }
+    if (view_.discord != Discord::browser) return true;
+    const bool alone = view_.state == State::no_account;
+    if (now > discord_until_) return discord_failed("ended"), !alone;
+    const auto got = back_.poll();
+    if (!got) return true;
+    const auto ticket = got->find("ticket"), no = got->find("no");
+    if (ticket == got->end() || ticket->second.size() != 64) return discord_failed(no == got->end() ? "fault" : no->second), !alone;
+    back_.close();
+    Json m = Json::object();
+    m.set("t", "ticket"), m.set("ticket", ticket->second);
+    if (alone) {
+        if (!new_key("enter")) return discord_failed("file"), false;
+        m.set("key", key_.hex), entered_ = now;
+    } else asked_.push_back({"ticket", now});
+    view_.discord = Discord::finding, view_.page.clear();
+    ++version_;
+    return link->send(m), true;
+}
+
 Seconds FriendsClient::connection() {
     const auto link = std::make_shared<LobbyClient>();
     Json first = Json::object();
     {
         std::lock_guard guard(lock_);
-        first.set("t", entry_ ? entry_->kind : "login");
-        if (entry_) {
+        first.set("t", "login");
+        if (entry_ && entry_->kind == "discord") {
+            if (!ask_discord(first)) return discord_failed("fault"), Seconds(0);
+        } else if (entry_) {
             // (a key whose account may be made, the answer lost, asked with again: "have" says it was)
             made_before_ = false;
             if (key_.hex.empty() && !new_key(entry_->kind)) return answer({.to = entry_->kind, .why = "file"}), entry_.reset(), Seconds(0);
-            if (entry_->kind == "create") first.set("name", entry_->name), first.set("pic", entry_->pic);
-            else first.set("code", entry_->code);
-        } else changed(State::connecting);
-        first.set("key", key_.hex);
+            first = entry_message();
+        } else {
+            if (view_.state == State::no_account) return Seconds(0); // (the login with Discord stopped before it began)
+            changed(State::connecting);
+            first.set("key", key_.hex);
+        }
         link_ = link;
+        entered_ = Clock::now();
     }
     link->open(friends_url(options_.url), first.dump(), kPoll);
 
-    const auto started = Clock::now();
     std::optional<Clock::time_point> online;
     for (;;) {
         if (const auto m = link->next(kPoll)) {
@@ -435,7 +534,9 @@ Seconds FriendsClient::connection() {
         const auto now = Clock::now();
         if (stop_ || link_ != link) break;
         if (view_.state == State::online && !online) online = now;
-        if (!online ? now - started > Seconds(kFirst) : !link->heard_since(now - std::chrono::duration_cast<Clock::duration>(Seconds(kQuiet)))) break;
+        if (!browser(link, now)) break;
+        const bool player = view_.discord == Discord::browser || view_.discord == Discord::nobody; // (the wait is for the player)
+        if (!online && !player ? now - entered_ > Seconds(kFirst) : !link->heard_since(now - std::chrono::duration_cast<Clock::duration>(Seconds(kQuiet)))) break;
         if (!asked_.empty() && now - asked_.front().at > Seconds(kAnswer)) break;
     }
 
@@ -443,10 +544,15 @@ Seconds FriendsClient::connection() {
     if (link_ != link) return Seconds(0); // (logged out meanwhile: what is asked now is the next connection's)
     link_.reset();
     give_up_asked();
+    if (view_.discord != Discord::none && !(entry_ && entry_->kind == "discord")) {
+        const bool told = view_.discord == Discord::nobody || entry_; // (nobody waits for it, or the entry is answered below)
+        discord_over();
+        if (!told) answer({.to = "discord", .why = "connection"});
+    }
     if (entry_) { // (not connected, or cut before the answer: the key kept, see run)
         const auto refused = link->refused();
         answer({.to = entry_->kind, .why = refused.said == "off" ? "off" : refused.said == "rest" ? "rest" : "connection", .wait = refused.retry_after});
-        entry_.reset();
+        entry_.reset(), discord_over();
         return Seconds(0);
     }
     if (view_.state == State::no_account || stop_) return Seconds(0);
@@ -485,6 +591,17 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
         if (view_.state != State::no_account) changed(t == "off" ? State::turned_off : State::resting);
         return false;
     }
+    if (t == "discord") { // (the page to send the player to: Discord's, whatever the lobby says)
+        const char* test = std::getenv("SPIKEOUT_TEST_DISCORD");
+        const std::string start = std::string(test && *test ? test : "https://discord.com") + "/oauth2/authorize?";
+        std::erase_if(asked_, [](const Asked& a) { return a.to == "discord"; });
+        if (view_.discord != Discord::starting) return true; // (stopped meanwhile)
+        const std::string& url = m["url"].as_string();
+        const bool fine = url.starts_with(start) && url.size() < 2000 && std::all_of(url.begin(), url.end(), [](char c) { return c > ' ' && c < 127 && c != '"' && c != '\''; });
+        if (!fine) return discord_failed("fault"), view_.state != State::no_account;
+        view_.discord = Discord::browser, view_.page = url;
+        return ++version_, true;
+    }
     if (t == "out") return log_out(why.empty() ? "others" : why, true), false;
 
     if (view_.state != State::online) { // getting in
@@ -505,6 +622,7 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
                 answer({.to = entry_->kind});
                 entry_.reset();
             }
+            discord_over();
             changed(State::online);
             if (!kind_.empty()) send_doing();
             return true;
@@ -515,13 +633,20 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
             const bool never_made = !key_.pending.empty();
             return log_out(never_made ? "" : "key", !never_made), false;
         }
+        const bool nobodys = view_.discord == Discord::finding && entry_->kind == "create"; // (that Discord still held by the lobby)
+        if (entry_->kind == "discord") {
+            if (!key_.hex.empty() && why != "fault") drop_key(false);
+            if (why != "none") return discord_failed(why, whole(m["wait"], 0, 1'000'000)), false;
+            entry_.reset(), view_.discord = Discord::nobody;
+            return answer({.to = "discord", .why = why}), true;
+        }
         if (why == "have") { // this key has an account: made, or entered, by a try whose answer was lost
             Json again = Json::object();
             if (made_before_ = key_.pending == entry_->kind; made_before_) again.set("t", "login");
             else {
                 key_ = {};
                 if (!new_key(entry_->kind)) return answer({.to = entry_->kind, .why = "file"}), entry_.reset(), false;
-                again.set("t", entry_->kind), again.set("name", entry_->name), again.set("pic", entry_->pic), again.set("code", entry_->code);
+                again = entry_message();
             }
             again.set("key", key_.hex);
             return link_->send(again), true;
@@ -529,7 +654,8 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
         if (why != "fault" && why != "message") drop_key(false); // (nothing was made with it)
         answer({.to = entry_->kind, .why = why, .wait = whole(m["wait"], 0, 1'000'000)});
         entry_.reset();
-        return false;
+        if (nobodys) view_.discord = Discord::nobody;
+        return nobodys;
     }
 
     const bool own = t == "found" || t == "recovery" || t == "blocked";
@@ -542,6 +668,11 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
         for (const Json& p : m["players"].items())
             if (done.players.size() < kMost) done.players.push_back(request_of(p, now));
         asked_.erase(a);
+        if (to == "discord" || to == "ticket") { // (one answer for the two)
+            if (view_.discord == Discord::none) return why != "login"; // (stopped meanwhile)
+            discord_failed(done.why, done.wait);
+            return why != "login";
+        }
         const bool gone = t == "ok" && (to == "forget" || to == "delete");
         answer(std::move(done));
         if (gone) return log_out("", false), false;

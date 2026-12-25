@@ -90,6 +90,29 @@ TEST_CASE("friends: requests both ways, and who is told of a new friend") {
     CHECK_EQ(fed.list.friends.size(), std::size_t{5});
 }
 
+TEST_CASE("browser back: only its own path, and only plain values") {
+    const std::string path = "0123456789abcdef0123456789abcdef";
+    const auto get = [&](const std::string& what) { return net::brought("GET /" + what + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", path); };
+    const auto got = get(path + "?ticket=ab12&no=ended");
+    CHECK(got);
+    CHECK(got->at("ticket") == "ab12");
+    CHECK(got->at("no") == "ended");
+    for (const std::string& bad : {path, path + "?", std::string("?ticket=ab"), "x" + path + "?ticket=ab", path + "?ticket", path + "?ticket=a%20b", path + "?ticket=<b>", std::string("favicon.ico")}) CHECK(!get(bad));
+    CHECK(!net::brought("POST /" + path + "?ticket=ab HTTP/1.1\r\n\r\n", path));
+    CHECK(!net::brought("GET /" + path + "?ticket=ab", path));
+
+    net::BrowserBack back;
+    CHECK(back.open());
+    CHECK(back.port() >= 1024);
+    const std::string first = back.path();
+    CHECK(!back.poll());
+    CHECK(back.open()); // (again: another way back)
+    CHECK(back.path() != first);
+    back.close();
+    CHECK(!back.is_open());
+    CHECK(!back.poll());
+}
+
 TEST_CASE("friends: odd messages harm nothing") {
     Fed fed;
     fed(kState);

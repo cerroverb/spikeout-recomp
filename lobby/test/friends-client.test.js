@@ -8,21 +8,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lobby, newKey, sleep } from "./lib/friends-dev.js";
+import { fakeDiscord } from "./lib/fake-discord.js";
 
 const TOOL = process.env.FRIENDSTOOL || ["friendstool.exe", "friendstool"].map((n) => fileURLToPath(new URL(`../../build/${n}`, import.meta.url))).find(existsSync);
 const skip = !TOOL && "friendstool isn't built";
-const PORT = 8798, FULL = 8799;
+const PORT = 8798, FULL = 8799, DISCORD = 8800;
 const folder = mkdtempSync(join(tmpdir(), "spikeout-friends-client-"));
-let it, small;
+let it, small, discord;
 const running = new Set();
-before(async () => { if (!skip) [it, small] = await Promise.all([lobby(PORT, 9344, { FRIENDS_CREATES: "1000" }), lobby(FULL, 9345, { FRIENDS_CREATES: "1000", FRIENDS_CAP_SCALE: "0.0002" })]); });
-after(() => { for (const p of running) p.kill(); it?.stop(), small?.stop(); });
+before(async () => { if (!skip) [discord, it, small] = await Promise.all([fakeDiscord(DISCORD, "4242"), lobby(PORT, 9344, { FRIENDS_CREATES: "1000", DISCORD_APP: "4242", DISCORD_URL: `http://127.0.0.1:${DISCORD}` }), lobby(FULL, 9345, { FRIENDS_CREATES: "1000", FRIENDS_CAP_SCALE: "0.0002" })]); });
+after(() => { for (const p of running) p.kill(); it?.stop(), small?.stop(), discord?.stop(); });
 
 let files = 0;
 const newFile = () => join(folder, `account-${++files}.dat`);
 // A program with the client in it. view(is): its next view for which `is` holds (the last one counts).
 function game(file = newFile(), port = PORT, scale = 0.02) {
-	const p = spawn(TOOL, [file, "--url", `ws://127.0.0.1:${port}/v1/lobby`, "--wait-scale", String(scale)], { stdio: ["pipe", "pipe", "inherit"] });
+	const p = spawn(TOOL, [file, "--url", `ws://127.0.0.1:${port}/v1/lobby`, "--wait-scale", String(scale)], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, SPIKEOUT_TEST_DISCORD: `http://127.0.0.1:${DISCORD}` } });
 	running.add(p);
 	const seen = { answer: [], notice: [] }, waiting = new Set();
 	let view = null, rest = "", said = "";
@@ -131,6 +132,53 @@ test("a second device by the recovery code; logged out from elsewhere; removed; 
 	const c = game(b.file); // (its account deleted while it was off)
 	await c.view((v) => v.state === "no_account" && v.logged_out === "key");
 	await c.quit(), await a.quit();
+});
+
+// As a player's browser: the page the game shows, as whom, to the end.
+async function browser(g, who) {
+	const { page } = await g.view((v) => v.discord === "browser");
+	discord.who = who;
+	const r = await fetch(page);
+	assert.equal(r.status, 200), assert.match(await r.text(), who ? /<h1[^>]*>Done/ : /<h1[^>]*>Not logged in/);
+	return page;
+}
+const login = (g, who) => Promise.all([g.do("discord"), browser(g, who)]).then(([a]) => a.why);
+
+test("Discord: linked, a second device in by it, unlinked; stopped, said no, another's", { skip }, async () => {
+	const a = await person("ANN"), who = "900000000000000001";
+	assert.equal(await login(a, who), "");
+	await a.view((v) => v.me.discord && v.discord === "" && v.page === "");
+	const b = game();
+	assert.equal(await login(b, who), "");
+	await b.view((v) => online(v) && v.me.id === a.me.id && v.me.discord && v.discord === ""), await a.view((v) => v.me.devices === 2);
+	assert.match(readFileSync(b.file, "utf8"), /^spikeout-account-1 [0-9a-f]{64} \n$/);
+	await b.quit();
+	const again = game(b.file);
+	assert.equal((await again.view(online)).me.id, a.me.id), await again.quit();
+	const c = await person("CY");
+	assert.equal(await login(c, who), "taken"), assert.equal(await login(c, ""), "cancelled");
+	c.type("discord"), await c.view((v) => v.discord === "browser");
+	c.type("nodiscord"), await c.view((v) => v.discord === "" && v.page === "" && online(v));
+	assert.equal(await login(c, "900000000000000002"), ""), await c.view((v) => v.me.discord);
+	assert.equal((await a.do("unlink")).why, ""), await a.view((v) => !v.me.discord);
+	await Promise.all([a.quit(), c.quit()]);
+});
+
+test("Discord that is nobody's: an account made with it; stopped, tried again", { skip }, async () => {
+	const g = game(), who = "900000000000000003";
+	assert.equal(await login(g, ""), "cancelled"), assert.ok(!existsSync(g.file));
+	g.type("discord"), await g.view((v) => v.discord === "browser");
+	g.type("nodiscord"), await g.view((v) => v.discord === "" && v.state === "no_account");
+	assert.equal(await login(g, who), "none"), assert.ok(!existsSync(g.file));
+	await g.view((v) => v.discord === "nobody");
+	assert.equal(await login(g, who), "none"); // ("Try another Discord")
+	g.type("createwith SEGA 2"), await g.view((v) => v.discord === "nobody" && v.state === "no_account");
+	await sleep(300), g.type("createwith DON 2");
+	const { me } = await g.view(online);
+	assert.deepEqual([me.name, me.discord], ["DON", true]);
+	const h = game();
+	assert.equal(await login(h, who), ""), await h.view((v) => online(v) && v.me.id === me.id);
+	await Promise.all([g.quit(), h.quit()]);
 });
 
 test("an answer lost: the account is found by the key kept before it was asked for", { skip }, async () => {

@@ -41,8 +41,10 @@
 // of one says its version (the game asks the player to update).
 
 import { DurableObject } from "cloudflare:workers";
+import { discordBack } from "./discord.js";
 import { friendsAdmin, friendsIn } from "./friends.js";
 import { fine } from "./names.js";
+import { privacy } from "./privacy.js";
 
 export { Friends } from "./friends.js"; // (the friends list: an object of its own)
 
@@ -87,6 +89,8 @@ export default {
 			return env.LOBBY.getByName("lobby").fetch(request);
 		}
 		if (url.pathname === "/v1/friends") return friendsIn(request, env);
+		if (url.pathname === "/v1/friends/discord") return discordBack(request, env, url);
+		if (url.pathname === "/privacy") return privacy();
 		if (url.pathname === "/") return new Response("Spikeout lobby\n", { headers: { "Content-Type": "text/plain" } });
 		if (url.pathname === "/v1/stats" || url.pathname === "/v1/problem" || url.pathname === "/v1/inputs") return reportIn(request, env, url);
 		if (url.pathname.startsWith("/v1/admin/")) return admin(request, env, url);

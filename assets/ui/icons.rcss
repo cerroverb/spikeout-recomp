@@ -28,5 +28,9 @@
 	icon-back: 4px 196px 56px 56px;
 	icon-warn: 68px 196px 56px 56px;
 	icon-del: 132px 196px 56px 56px;
-	icon-hourglass: 196px 196px 56px 56px;
+	icon-shield: 196px 196px 56px 56px;
+	icon-again: 260px 196px 56px 56px;
+	icon-unlink: 324px 196px 56px 56px;
+	icon-discord: 388px 196px 56px 56px;
+	icon-hourglass: 452px 196px 56px 56px;
 }

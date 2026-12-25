@@ -57,7 +57,7 @@ export async function device(port, key = newKey(), address) {
 		send: (m) => ws.send(typeof m === "string" ? m : JSON.stringify(m)),
 		next: (t, more = () => true) => take(t, (m) => m.t === t && more(m)),
 		do: async (m) => {
-			const own = { create: "state", login: "state", enter: "state", find: "found", blocked: "blocked", recovery: "recovery" }[m.t];
+			const own = { create: "state", login: "state", enter: "state", find: "found", blocked: "blocked", recovery: "recovery", ticket: "state", discord: "discord" }[m.t];
 			it.send(m);
 			return take(`answer to ${m.t}`, (r) => (r.t === "ok" && r.to === m.t) || (r.t === "error" && (r.to === m.t || r.to === undefined)) || (own && r.t === own));
 		},

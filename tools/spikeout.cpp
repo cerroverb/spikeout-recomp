@@ -3472,6 +3472,19 @@ int main(int argc, char** argv) {
                                         f.close();
                                         return f ? name : "";
                                     },
+                                    .open_page = [](const std::string& url) {
+                                        if (const char* f = std::getenv("SPIKEOUT_TEST_OPEN")) { // (tests: the address in this file, no browser)
+                                            std::ofstream(f, std::ios::app) << url << "\n";
+                                            return;
+                                        }
+                                        if (!SDL_OpenURL(url.c_str())) std::printf("spikeout: can't open the browser: %s\n", SDL_GetError());
+                                    },
+                                    .to_front = [&] { SDL_RaiseWindow(window); },
+#ifdef SPIKEOUT_IOS
+                                    .discord = false, // (Safari can't come back to a game asleep behind it: later, its own way)
+#else
+                                    .discord = true,
+#endif
                                     .chinese_way = [&] { return settings.chinese_way; },
                                     .chose_chinese_way = [&](int way) { settings.chinese_way = way, settings_changed = true; },
                                     .chinese_simplified = [&] { return settings.chinese_simplified; },

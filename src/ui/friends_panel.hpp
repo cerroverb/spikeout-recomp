@@ -34,6 +34,9 @@ struct FriendsHost {
     std::function<void(const std::string&)> say;                      // a notice at the bottom, a few seconds
     std::function<std::string()> player_name;                         // for a new account ("" if the player never chose one)
     std::function<std::string(const std::string& code)> save_code;    // the recovery code in a file: its name ("" if it can't)
+    std::function<void(const std::string& url)> open_page;            // a page in the player's browser
+    std::function<void()> to_front;                                   // the game's window, back from it
+    bool discord = false;                                             // (login with Discord can be offered here)
     std::function<int()> chinese_way;                                 // how Chinese is typed on a controller (ui::ChineseWay; -1: never chosen),
     std::function<void(int)> chose_chinese_way;                       // the last one used kept
     std::function<int()> chinese_simplified;                          // and which letters: 1 simplified, 0 traditional (-1: never chosen)
@@ -81,7 +84,7 @@ public:
 
 private:
     enum class Page { friend_, nick, report, request, account, code_have, code_new, code_in, add, friend_code, found, sent, others,
-                      remove, erase, blocked, rename, create, made, letters, unsaved };
+                      remove, erase, blocked, rename, create, made, letters, unsaved, discord, linked, nobody, login };
     enum class Leave { stay, page, panel, menu }; // (what closes once a question about unsaved changes is answered)
     // A page over the tabs, and what is typed or chosen on it.
     struct At {
@@ -129,6 +132,8 @@ private:
     void slots(const std::string& text, int groups, bool bad);
     void grid(const std::vector<std::string>& cells, std::function<void(const std::string&)> pick, const char* cls = "", const std::string& key = {});
     void code_keys();
+    void login_ways();
+    void start_discord();
     void letter_page(At& at);
     void letter_tab(int n);
     void chinese_way(int n);
@@ -199,10 +204,12 @@ private:
     int line_tab_ = 0;       // (the tab the line under them is at)
     std::unique_ptr<SwitchMotion> switches_;
     int letters_was_ = 0;    // (the letter page before: its tab's line slides from there)
+    bool discord_on_ = false; // (a login with Discord on its way)
+    std::string page_open_; // (Discord's page the browser was sent to)
     std::string busy_; // (an action asked for and not answered: the main button waits)
 
     net::FriendsClient::View view_;
-    uint64_t seen_version_ = 0;
+    uint64_t seen_version_ = 0, news_version_ = 0;
     Clock::time_point built_at_{}, gone_at_{};
     bool dirty_ = true;
     float width_ = 0, height_ = 0, ratio_ = 1;
