@@ -20,8 +20,9 @@ was up to 30 days before).
 - A device makes a random key and is logged in by it. Another device: the recovery code (16 characters, told once). Ten wrong
   ones from an address: a wait; no limit for everyone together, which one person could use up to keep all others out.
 - Friend code: 8 characters. A request ends after 30 days; at most 20 waiting, 200 friends.
-- A decline or a block is never told: the request stays among the sender's. Sent again, it shows the other nothing until the
-  30 days are over. A player who blocked someone is still found by their code. Unblocked, their requests are seen again.
+- A decline or a block is never told: the request stays among the sender's. Sent again after a decline, it shows the other
+  nothing until the 30 days from the decline are over; after a block, nothing for as long as the block lasts. A player who
+  blocked someone is still found by their code. Unblocked, their requests are seen again.
 - Two who asked each other are friends at once.
 - Hidden ("Show me as online" off): offline for friends, last seen when it was hidden, and no message at all for what the
   player does after.

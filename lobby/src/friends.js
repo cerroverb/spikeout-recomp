@@ -601,7 +601,8 @@ const DOES = {
 		this.spend("ask", id), this.spend(`again:${you.id}`, id);
 		if (this.request(you.id, id)) return this.befriend(you.id, id); // (each asked the other)
 		const had = this.q(`SELECT quiet FROM requests WHERE target = ? AND sender = ?`, you.id, id)[0];
-		const quiet = had && had.quiet > now ? had.quiet : this.hasBlocked(you.id, id) ? now + REQUEST_KEPT : 0;
+		// (blocked: hidden for as long as this one lasts, which an earlier one's quiet may not be)
+		const quiet = this.hasBlocked(you.id, id) ? now + REQUEST_KEPT : had && had.quiet > now ? had.quiet : 0;
 		this.q(`INSERT OR REPLACE INTO requests (target, sender, at, quiet, live) VALUES (?, ?, ?, ?, 1)`, you.id, id, now, quiet);
 		this.tellAll(id, { t: "sent", ...asked({ ...you, at: now }) });
 		if (!quiet && this.devices.has(you.id)) this.tellAll(you.id, { t: "request", ...asked({ ...this.account(id), at: now }) });

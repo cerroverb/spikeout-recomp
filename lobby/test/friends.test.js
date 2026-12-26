@@ -428,3 +428,22 @@ test("the game open twice on one device, removed in one: the other is logged out
 	assert.equal(await why(a, { t: "forget" }), "ok");
 	assert.equal((await b.next("out")).why, "others"), await b.over();
 });
+
+test("blocked: never seen while the block lasts, however often it is asked", async () => {
+	const a = await person("ANN"), b = await person("BO"), c = await person("CY");
+	const unseen = async () => {
+		const d = await again(b.key);
+		assert.deepEqual(d.state.requests, []);
+		for (const p of [a, c]) assert.equal(await why(d, { t: "accept", id: p.id }), "who");
+	};
+	await friends(a, b), await b.do({ t: "block", id: a.id });
+	await a.do({ t: "ask", code: b.me.code }), await c.do({ t: "ask", code: b.me.code }), await b.next("request");
+	await it.admin("/age?days=10", "POST"), await b.do({ t: "block", id: c.id }); // (blocked with its request waiting)
+	await it.admin("/age?days=10", "POST");
+	await a.do({ t: "cancel", id: b.id }), assert.equal(await why(a, { t: "ask", code: b.me.code }), "ok"); // (sent again before the first one's end)
+	await it.admin("/age?days=11", "POST"), await unseen();
+	assert.equal(await why(c, { t: "ask", code: b.me.code }), "ok"); // (its first one ended by itself)
+	await it.admin("/age?days=10", "POST"), await unseen();
+	b.clear(), await b.do({ t: "unblock", id: a.id });
+	assert.equal((await b.next("request")).id, a.id);
+});
