@@ -76,6 +76,7 @@ struct AssetFiles : Rml::FileInterface {
         if (path.size() >= 9 && path.compare(path.size() - 9, 9, "flags.png") == 0) f->asset = &assets::flags_png;
         else if (path.size() >= 13 && path.compare(path.size() - 13, 13, "platforms.png") == 0) f->asset = &assets::platforms_png;
         else if (path.size() >= 9 && path.compare(path.size() - 9, 9, "icons.png") == 0) f->asset = &assets::icons_png;
+        else if (path.size() >= 12 && path.compare(path.size() - 12, 12, "softedge.png") == 0) f->asset = &assets::softedge_png;
         else if (assets::faces_bmp.size && path.size() >= 9 && path.compare(path.size() - 9, 9, "faces.bmp") == 0) f->asset = &assets::faces_bmp;
         else if (!(f->file = open_utf8(path))) return delete f, 0;
         return reinterpret_cast<Rml::FileHandle>(f);

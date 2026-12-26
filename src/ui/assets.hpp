@@ -26,7 +26,7 @@ extern const Asset flags_png, flags_rcss;
 // The players' platforms (the network seat list): "platform-windows", -macos, -linux, -android (tools/platform_icons.cpp)
 extern const Asset platforms_png, platforms_rcss;
 // The friends button and panel (ui::FriendsPanel), and its icons ("icon-people" and so on: tools/make-friends-icons.mjs)
-extern const Asset friends_rml, friends_rcss, icons_png, icons_rcss;
+extern const Asset friends_rml, friends_rcss, icons_png, icons_rcss, softedge_png;
 // The app's icon, 256 x 256 (assets/icon, tools/make-icons.ps1): the window's own (title bar, taskbar, macOS's Dock)
 extern const Asset app_icon_png;
 // SDL_GameControllerDB (assets/controllers, zlib licence): pads and sticks SDL has no layout of its own for

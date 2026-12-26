@@ -566,6 +566,7 @@ if(SPIKEOUT_GPU)
                   font_semibold:fonts/BarlowCondensed-SemiBold.ttf font_bold_italic:fonts/BarlowCondensed-BoldItalic.ttf
                   flags_png:ui/flags.png flags_rcss:ui/flags.rcss platforms_png:ui/platforms.png platforms_rcss:ui/platforms.rcss
                   friends_rml:ui/friends.rml friends_rcss:ui/friends.rcss icons_png:ui/icons.png icons_rcss:ui/icons.rcss
+                  softedge_png:ui/softedge.png
                   controller_db:controllers/gamecontrollerdb.txt)
         string(REPLACE ":" ";" parts ${entry})
         list(GET parts 0 name)
