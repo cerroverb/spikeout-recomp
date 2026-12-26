@@ -188,7 +188,7 @@ private:
     SDL_Window* window_ = nullptr;
     const std::set<std::string>* flags_ = nullptr;
 
-    bool menu_ = false, open_ = false, focus_ = false, shown_ = false;
+    bool menu_ = false, open_ = false, focus_ = false;
     int tab_ = 0;
     std::vector<At> pages_;
     Leave leave_ = Leave::stay;

@@ -1,0 +1,17 @@
+// Made by CMake (cmake/embed_res.cpp.in) from @file@: do not edit. A Windows program's own resource (ui_big.rc, linked into
+// each program with the menu): Microsoft's compiler has no assembler to take a large file with, as embed_big.cpp.in does.
+#include "ui/assets.hpp"
+
+#include <windows.h>
+
+namespace ui::assets {
+namespace {
+Asset resource() {
+    const HRSRC found = FindResourceA(nullptr, "SPK_@name@", MAKEINTRESOURCEA(10)); // (10: RCDATA)
+    const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+    const void* const data = loaded ? LockResource(loaded) : nullptr;
+    return {static_cast<const unsigned char*>(data), data ? std::size_t{SizeofResource(nullptr, found)} : 0};
+}
+} // namespace
+const Asset @name@ = resource();
+} // namespace ui::assets
