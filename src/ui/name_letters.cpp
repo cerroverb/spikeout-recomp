@@ -35,7 +35,7 @@ const std::vector<Han>& table() {
             if (again) line.remove_prefix(1);
             else ++rank;
             char kind = 0;
-            if (!line.empty() && line[0] > 0) kind = line[0], line.remove_prefix(1);
+            if (!line.empty() && static_cast<unsigned char>(line[0]) < 0x80) kind = line[0], line.remove_prefix(1); // (a char has no sign on ARM Linux)
             if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             std::array<std::string_view, 4> part;
             for (auto& p : part) {
