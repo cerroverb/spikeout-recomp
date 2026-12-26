@@ -518,7 +518,7 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
     }
     case Page::code_have:
         centre("key", "You have a code", "Lost it? Make a new one. The old one stops working.");
-        act("key", "Make a new code", [this] { pages_.back().page = Page::code_new, dirty_ = true; });
+        act("key", "Make a new code", [this] { pages_.pop_back(), go({.page = Page::code_new}); }); // (in its place: Back goes to Account)
         break;
     case Page::code_new:
         if (at.code.empty()) {
