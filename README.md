@@ -16,6 +16,7 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 <p align="center">
   <a href="https://github.com/tastyrepublic/spikeout-recomp/releases/latest">Download</a> ·
   <a href="#latest-update">What's new</a> ·
+  <a href="#new-hikaru-and-fengli-join-spikeout">New fighters</a> ·
   <a href="#play">Install</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#online-play">Online play</a> ·
@@ -38,27 +39,32 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 > there on the first start. An unofficial fan project, not made, approved or supported by SEGA, and not affiliated
 > with it.
 
-## Spikers Battle's fighters in Spikeout (in development)
+## New: Hikaru and Fengli join Spikeout
 
 <p align="center">
-  <a href="https://youtu.be/HcVYZ0QkIlg"><img src="docs/images/sb-select-hikaru.jpg" alt="Hikaru on the new select screen of Spikeout with the Spikers Battle fighters" width="720"></a>
-  <br><sub><b>Hikaru and Fengli, with their own place in Spikeout.</b> <a href="https://youtu.be/HcVYZ0QkIlg">▶ Watch the video on YouTube</a></sub>
+  <a href="https://github.com/tastyrepublic/spikers-battle-port"><img src="docs/images/sb-fights.webp" alt="Hikaru and Fengli fighting in the car park, the mall, the street, an alley, the opera house and the food court" width="720"></a>
+  <br><sub>Two Spikers Battle fighters in Spikeout's stages, recorded in Supermodel 3</sub>
 </p>
 
-A sister project brings the 15 fighters of Spikers Battle (SEGA, 2001) into Spikeout's co-op adventure:
-**[Spikers Battle fighters in Spikeout](https://github.com/tastyrepublic/spikers-battle-port)**. **Hikaru and Fengli
-are done**, added beside the four original fighters: a new select screen, a continue screen that lets you switch to
-them, their faces on the map, second colours and linked play on 2 to 4 cabinets.
+**The ROM builder is out.** Our sister project brings the fighters of Spikers Battle (SEGA, 2001) into Spikeout, and the
+first two are ready to play. Give the builder your own copies of both games, press one button, and it makes a new Spikeout
+ROM for **Supermodel 3**:
+
+- **Hikaru and Fengli, with their own moves and voices.** The four original fighters all stay.
+- **A new select screen** with room for more, and a continue screen where you can come back as someone else.
+- **No game files inside**: everything comes from the sets you give it.
+
+<p align="center">
+  <a href="https://github.com/tastyrepublic/spikers-battle-port/releases/latest"><img alt="Download the ROM builder for Windows" src="https://img.shields.io/badge/Download-ROM%20Builder%20for%20Windows-ff5a14?style=for-the-badge"></a>
+  <br><a href="https://github.com/tastyrepublic/spikers-battle-port">See everything that's new</a> · <a href="https://youtu.be/HcVYZ0QkIlg">▶ Watch the video</a>
+</p>
 
 | | |
 |---|---|
-| ![The continue screen with Hikaru and Fengli](docs/images/sb-continue.jpg) | ![Linked play on four cabinets with the new fighters](docs/images/sb-link-four.jpg) |
+| ![Hikaru on the new select screen](docs/images/sb-select-hikaru.jpg) | ![The continue screen with Hikaru and Fengli](docs/images/sb-continue.jpg) |
 
-**The ROM builder is coming soon:** a small program that makes the new ROM from your own Spikeout: Final Edition and
-Spikers Battle sets. It holds no game files and nothing made from them. The new ROM runs in Supermodel 3; support in
-this recompilation comes next.
-
-<p align="center"><img src="docs/images/sb-builder.jpg" alt="The ROM builder" width="640"></p>
+> [!NOTE]
+> **The new ROM doesn't run in Spikeout Recomp yet**, only in Supermodel 3. Support here is planned, with online play.
 
 ## Latest update
 
@@ -707,6 +713,7 @@ Every report helps: most of the network fixes so far came from a game that went 
 
 ## Roadmap
 
+- [Hikaru and Fengli](#new-hikaru-and-fengli-join-spikeout) here too: running the ROM builder's new ROM, with online play
 - Network play, next: steadier speed with players far apart (the catch-up after a correction spread over more
   frames, cheaper corrections), lighter work for slower PCs while everyone is in the attract mode, and more tests over
   long distances
@@ -732,6 +739,9 @@ accepted: MAME's and Supermodel's `spikeofe`.
 
 **Why does the first start take a while?** The game's program is translated from your ROM set, using every core;
 it's kept, so that happens once (and again after an update or with another ROM set).
+
+**Can I play as Hikaru or Fengli here?** Not yet. The [ROM builder](https://github.com/tastyrepublic/spikers-battle-port)'s
+new ROM runs in Supermodel 3 for now, and this game accepts only the original set.
 
 **Can I play with someone on another system?** Yes: Windows, Linux and macOS play together, as long as all have the
 same version.
