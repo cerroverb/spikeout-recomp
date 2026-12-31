@@ -56,7 +56,7 @@ ROM for **Supermodel 3**:
 
 <p align="center">
   <a href="https://github.com/tastyrepublic/spikers-battle-port/releases/latest"><img alt="Download the ROM builder for Windows" src="https://img.shields.io/badge/Download-ROM%20Builder%20for%20Windows-ff5a14?style=for-the-badge"></a>
-  <br><a href="https://github.com/tastyrepublic/spikers-battle-port">See everything that's new</a> · <a href="https://youtu.be/HcVYZ0QkIlg">▶ Watch the video</a>
+  <br><a href="https://github.com/tastyrepublic/spikers-battle-port">See everything that's new</a> · <a href="https://youtu.be/0-fs3JSdbng">▶ Watch the video</a>
 </p>
 
 | | |
